@@ -61,6 +61,7 @@ function emptyData() {
     accounts: [],
     cards: [],
     costs: [],
+    shortcuts: [],
   };
 }
 
@@ -88,6 +89,7 @@ function normalize(d) {
     accounts: Array.isArray(d.accounts) ? d.accounts : [],
     cards: Array.isArray(d.cards) ? d.cards : [],
     costs: Array.isArray(d.costs) ? d.costs : [],
+    shortcuts: Array.isArray(d.shortcuts) ? d.shortcuts : [],
   };
 }
 
@@ -106,6 +108,8 @@ const byId = (list, id) => list.find((x) => x.id === id) || null;
 const category = (id) => byId(db.categories, id);
 const account = (id) => byId(db.accounts, id);
 const card = (id) => byId(db.cards, id);
+const shortcut = (id) => byId(db.shortcuts, id);
+const sortedShortcuts = () => [...db.shortcuts].sort((a, b) => a.name.localeCompare(b.name, 'ja'));
 const sortedCategories = () => [...db.categories].sort((a, b) => a.order - b.order);
 const sortedAccounts = () => [...db.accounts].sort((a, b) => a.bankName.localeCompare(b.bankName, 'ja'));
 const sortedCards = () => [...db.cards].sort((a, b) => a.name.localeCompare(b.name, 'ja'));
@@ -243,6 +247,14 @@ function safeAppUrl(u) {
   }
 }
 
+// アプリを開くURL：選んだショートカットがあればそれを実行、なければ登録したURL
+const shortcutUrl = (name) => `shortcuts://run-shortcut?name=${encodeURIComponent(name)}`;
+function appHref(x) {
+  const sc = x.appShortcutId ? shortcut(x.appShortcutId) : null;
+  if (sc) return shortcutUrl(sc.name);
+  return safeAppUrl(x.appUrl);
+}
+
 function openLinkAttrs(href) {
   // https は新しい画面で、アプリ専用URLはそのまま（iPhoneがアプリに渡す）
   return /^https:/i.test(href) ? `href="${esc(href)}" target="_blank" rel="noopener noreferrer"` : `href="${esc(href)}"`;
@@ -251,7 +263,7 @@ function openLinkAttrs(href) {
 // 一覧の「ログイン」ボタン。ウェブとアプリの両方があれば、タップ時に選ぶ
 function loginLink(x, kind) {
   const web = safeLoginUrl(x.loginUrl);
-  const app = safeAppUrl(x.appUrl);
+  const app = appHref(x);
   if (web && app) return `<button type="button" class="login-btn" data-action="login-choose" data-kind="${kind}" data-id="${x.id}">ログイン ↗</button>`;
   if (web) return `<a class="login-btn" ${openLinkAttrs(web)}>ログイン ↗</a>`;
   if (app) return `<a class="login-btn" ${openLinkAttrs(app)}>アプリ ↗</a>`;
@@ -268,7 +280,7 @@ function openLoginChooser(x) {
       ${sectionTitle('ログイン方法を選ぶ')}
       <div class="group">
         <a class="row link-row" ${openLinkAttrs(safeLoginUrl(x.loginUrl))}><span class="emoji">🌐</span><div class="main">ウェブで開く</div><span class="chev">›</span></a>
-        <a class="row link-row" ${openLinkAttrs(safeAppUrl(x.appUrl))}><span class="emoji">📱</span><div class="main">アプリで開く</div><span class="chev">›</span></a>
+        <a class="row link-row" ${openLinkAttrs(appHref(x))}><span class="emoji">📱</span><div class="main">アプリで開く</div><span class="chev">›</span></a>
       </div>
       <p class="footnote">ログインはiPhoneのパスキー・パスワード自動入力・Face IDで行ってください。</p>`,
     onSubmit: () => {},
@@ -700,7 +712,7 @@ function renderWallet() {
       </div>`;
   }
   html += `<button class="row link" data-action="add-account">＋ 銀行口座を追加</button></div>`;
-  if ([...db.cards, ...db.accounts].some((x) => safeLoginUrl(x.loginUrl) || safeAppUrl(x.appUrl))) {
+  if ([...db.cards, ...db.accounts].some((x) => safeLoginUrl(x.loginUrl) || appHref(x))) {
     html += `<p class="footnote">「ログイン」「アプリ」は登録した公式ページやアプリを開くだけです。パスワードはこのアプリに保存されません。ログインはiPhoneのパスキー・パスワード自動入力・Face IDで行ってください。</p>`;
   }
   return html;
@@ -723,6 +735,16 @@ function renderSettings() {
   html += `<button class="row link" data-action="add-category">＋ カテゴリーを追加</button></div>`;
   html += `<p class="footnote">名前をタップすると編集・削除できます。カテゴリーを削除すると、その固定費は「未分類」になります。</p>`;
 
+  html += sectionTitle('アプリ用ショートカット');
+  html += '<div class="group">';
+  for (const sc of sortedShortcuts()) {
+    const n = [...db.cards, ...db.accounts].filter((x) => x.appShortcutId === sc.id).length;
+    html += `<button class="row" data-action="edit-shortcut" data-id="${sc.id}"><span class="emoji">⚡️</span><div class="main">${esc(sc.name)}</div><div class="right meta">${n ? `${n}件で使用` : '未使用'}</div></button>`;
+  }
+  html += `<button class="row link" data-action="add-shortcut">＋ ショートカット名を追加</button>
+    <a class="row link link-row" href="shortcuts://">「ショートカット」アプリを開く</a></div>`;
+  html += `<p class="footnote">銀行やカードのアプリを直接開くために使います。<br>1.「ショートカット」アプリで「＋」→「アクションを追加」→「アプリを開く」を選び、銀行やカードのアプリを選んで、名前をつけて保存します。<br>2. ここでその名前を登録します。<br>3.「カード・口座」の編集画面の「アプリ」で選びます。</p>`;
+
   html += sectionTitle('バックアップ');
   html += `
     <div class="group">
@@ -733,7 +755,7 @@ function renderSettings() {
     <input type="file" id="import-file" accept="application/json,.json" hidden>`;
 
   html += sectionTitle('このアプリについて');
-  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">1.6</div></div></div>`;
+  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">1.7</div></div></div>`;
   return html;
 }
 
@@ -803,10 +825,34 @@ function loginUrlField(x) {
   return `${sectionTitle('ログイン')}
     <div class="group">
       ${textField('ウェブ：ログインページのURL（任意）', 'loginUrl', x.loginUrl, 'https://', URL_INPUT)}
-      ${textField('アプリ：App StoreのリンクかアプリのURL（任意）', 'appUrl', x.appUrl, 'https://apps.apple.com/jp/app/…', URL_INPUT)}
-      <div class="face-actions"><button type="button" class="small-btn" data-action="appstore-search">🔎 App Storeで探す</button></div>
+      ${selectField('アプリ', 'appShortcutId', options([['', 'なし'], ...sortedShortcuts().map((sc) => [sc.id, sc.name]), [OTHER_APP, 'その他（App Store・URL）']], currentAppChoice(x)))}
+      <div data-app-other>
+        ${textField('App StoreのリンクかアプリのURL', 'appUrl', x.appUrl, 'https://apps.apple.com/jp/app/…', URL_INPUT)}
+        <div class="face-actions"><button type="button" class="small-btn" data-action="appstore-search">🔎 App Storeで探す</button></div>
+      </div>
     </div>
-    <p class="footnote">ウェブ：Safariでいつもログインしているページのアドレスを貼り付けてください。<br>アプリ：「App Storeで探す」で銀行やカードのアプリを開き、共有ボタン→「リンクをコピー」で貼り付けてください。一覧のボタンからApp Storeのページが開くので、「開く」を押すとアプリが起動します。<br>両方登録すると、一覧の「ログイン」を押したときにどちらで開くか選べます。パスワードはこのアプリには保存しません。</p>`;
+    <p class="footnote">ウェブ：Safariでいつもログインしているページのアドレスを貼り付けてください。<br>アプリ：「設定」タブの「アプリ用ショートカット」に登録したショートカットから選べます。押すとショートカットが動いて、銀行やカードのアプリが直接開きます。${db.shortcuts.length ? '' : '<b>まだ1つも登録されていません。</b>'}<br>両方登録すると、一覧の「ログイン」を押したときにどちらで開くか選べます。パスワードはこのアプリには保存しません。</p>`;
+}
+const OTHER_APP = '__other';
+function currentAppChoice(x) {
+  if (x.appShortcutId && shortcut(x.appShortcutId)) return x.appShortcutId;
+  return safeAppUrl(x.appUrl) ? OTHER_APP : '';
+}
+// 保存時：選んだショートカットか、「その他」のURLか。不正なURLなら null
+function readAppChoice(d) {
+  if (d.appShortcutId === OTHER_APP) {
+    const appUrl = checkAppUrl(d.appUrl);
+    return appUrl === null ? null : { appShortcutId: '', appUrl };
+  }
+  return { appShortcutId: shortcut(d.appShortcutId) ? d.appShortcutId : '', appUrl: '' };
+}
+// 「その他」を選んだときだけURL欄を出す
+function wireAppChoice(form) {
+  const sel = form.elements.appShortcutId;
+  const other = form.querySelector('[data-app-other]');
+  const update = () => { other.hidden = sel.value !== OTHER_APP; };
+  sel.addEventListener('change', update);
+  update();
 }
 function checkAppUrl(raw) {
   const v = String(raw || '').trim();
@@ -818,9 +864,7 @@ function checkAppUrl(raw) {
 function searchAppStore(form) {
   const el = form && (form.elements.name || form.elements.bankName);
   const term = (el && el.value.trim()) || '銀行';
-  const a = document.createElement('a');
-  a.href = `itms-apps://search.itunes.apple.com/WebObjects/MZSearch.woa/wa/search?media=software&term=${encodeURIComponent(term)}`;
-  a.click();
+  openUrl(`itms-apps://search.itunes.apple.com/WebObjects/MZSearch.woa/wa/search?media=software&term=${encodeURIComponent(term)}`);
 }
 function checkLoginUrl(raw) {
   const v = String(raw || '').trim();
@@ -978,7 +1022,7 @@ function openCostSheet(cost) {
 
 /* クレジットカード */
 function openCardSheet(c) {
-  const x = c || { name: '', brand: '', last4: '', closingDay: 0, paymentDay: 0, annualFee: '', feeMonth: 0, accountId: '', note: '', faceColor: 'teal', faceImage: '', loginUrl: '', appUrl: '' };
+  const x = c || { name: '', brand: '', last4: '', closingDay: 0, paymentDay: 0, annualFee: '', feeMonth: 0, accountId: '', note: '', faceColor: 'teal', faceImage: '', loginUrl: '', appUrl: '', appShortcutId: '' };
   let faceImage = x.faceImage || '';
   const accOpts = [['', '未選択'], ...sortedAccounts().map((a) => [a.id, accountName(a)])];
   const paid = c ? sortedCosts().filter((y) => y.method === 'creditCard' && y.cardId === c.id) : [];
@@ -1034,8 +1078,8 @@ function openCardSheet(c) {
       if (!name) { alert('カード名を入力してください'); return false; }
       const loginUrl = checkLoginUrl(d.loginUrl);
       if (loginUrl === null) return false;
-      const appUrl = checkAppUrl(d.appUrl);
-      if (appUrl === null) return false;
+      const app = readAppChoice(d);
+      if (app === null) return false;
       const target = c || { id: uid(), createdAt: Date.now() };
       Object.assign(target, {
         name,
@@ -1050,7 +1094,7 @@ function openCardSheet(c) {
         faceColor: CARD_FACES[d.faceColor] ? d.faceColor : 'teal',
         faceImage,
         loginUrl,
-        appUrl,
+        ...app,
         note: d.note,
       });
       if (!c) db.cards.push(target);
@@ -1109,11 +1153,12 @@ function openCardSheet(c) {
     }
   });
   refresh();
+  wireAppChoice(form);
 }
 
 /* 銀行口座 */
 function openAccountSheet(a) {
-  const x = a || { bankName: '', branchName: '', type: 'ordinary', note: '', loginUrl: '', appUrl: '' };
+  const x = a || { bankName: '', branchName: '', type: 'ordinary', note: '', loginUrl: '', appUrl: '', appShortcutId: '' };
   const cards = a ? sortedCards().filter((c) => c.accountId === a.id) : [];
   const directs = a ? sortedCosts().filter((y) => y.method === 'bankDebit' && y.accountId === a.id) : [];
   const body = `
@@ -1129,7 +1174,7 @@ function openAccountSheet(a) {
     ${cards.length ? sectionTitle('この口座から引き落とされるカード') + `<div class="group">${cards.map((c) => `<div class="row"><div class="main">💳 ${esc(c.name)}</div><div class="right meta">${Number(c.paymentDay) ? dayLabel(c.paymentDay) : ''}</div></div>`).join('')}</div>` : ''}
     ${directs.length ? sectionTitle('この口座から直接引き落とされる固定費') + `<div class="group">${directs.map((y) => `<div class="row"><div class="main">${esc(y.name)}</div><div class="right amount">${costAmount(y)}</div></div>`).join('')}</div>` : ''}`;
 
-  openSheet({
+  const form = openSheet({
     title: a ? '口座を編集' : '口座を追加',
     body,
     deleteLabel: 'この口座を削除',
@@ -1147,14 +1192,60 @@ function openAccountSheet(a) {
       if (!bankName) { alert('銀行名を入力してください'); return false; }
       const loginUrl = checkLoginUrl(d.loginUrl);
       if (loginUrl === null) return false;
-      const appUrl = checkAppUrl(d.appUrl);
-      if (appUrl === null) return false;
+      const app = readAppChoice(d);
+      if (app === null) return false;
       const target = a || { id: uid(), createdAt: Date.now() };
-      Object.assign(target, { bankName, branchName: d.branchName.trim(), type: d.type, loginUrl, appUrl, note: d.note });
+      Object.assign(target, { bankName, branchName: d.branchName.trim(), type: d.type, loginUrl, ...app, note: d.note });
       if (!a) db.accounts.push(target);
       save();
     },
   });
+  wireAppChoice(form);
+}
+
+/* アプリ用ショートカット（名前だけを保存する） */
+function openShortcutSheet(sc) {
+  const users = sc ? [...db.cards, ...db.accounts].filter((x) => x.appShortcutId === sc.id) : [];
+  const body = `
+    ${sectionTitle('ショートカット')}
+    <div class="group">${textField('ショートカットの名前', 'name', sc ? sc.name : '', '例：三井住友銀行', 'required autocomplete="off" autocorrect="off" autocapitalize="off"')}</div>
+    <p class="footnote">「ショートカット」アプリにつけた名前と、1文字も違わないように入力してください（全角・半角や空白も区別されます）。</p>
+    <div class="group" style="margin-top:12px"><div class="face-actions"><button type="button" class="small-btn" data-action="test-shortcut">▶︎ このショートカットを試す</button></div></div>
+    ${users.length ? sectionTitle('このショートカットを使っているカード・口座') + `<div class="group">${users.map((x) => `<div class="row"><div class="main">${esc(x.bankName ? accountName(x) : x.name)}</div></div>`).join('')}</div>` : ''}`;
+  const form = openSheet({
+    title: sc ? 'ショートカットを編集' : 'ショートカットを追加',
+    body,
+    deleteLabel: 'このショートカットを削除',
+    onDelete: sc
+      ? () => {
+          if (!confirm(`「${sc.name}」を一覧から削除しますか？
+（「ショートカット」アプリのショートカットは消えません）`)) return false;
+          db.shortcuts = db.shortcuts.filter((y) => y.id !== sc.id);
+          [...db.cards, ...db.accounts].forEach((x) => { if (x.appShortcutId === sc.id) x.appShortcutId = ''; });
+          save();
+        }
+      : null,
+    onSubmit: (d) => {
+      const name = d.name.trim();
+      if (!name) { alert('ショートカットの名前を入力してください'); return false; }
+      if (db.shortcuts.some((y) => y.name === name && y !== sc)) { alert('同じ名前がすでに登録されています'); return false; }
+      if (sc) sc.name = name;
+      else db.shortcuts.push({ id: uid(), name });
+      save();
+    },
+  });
+  form.querySelector('[data-action="test-shortcut"]').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const name = form.elements.name.value.trim();
+    if (!name) { toast('名前を入力してください'); return; }
+    openUrl(shortcutUrl(name));
+  });
+}
+
+function openUrl(href) {
+  const a = document.createElement('a');
+  a.href = href;
+  a.click();
 }
 
 /* カテゴリー */
@@ -1299,6 +1390,8 @@ document.addEventListener('click', (e) => {
     case 'add-card': closeSheet(); openCardSheet(null); break;
     case 'add-account': closeSheet(); openAccountSheet(null); break;
     case 'add-category': openCategorySheet(null); break;
+    case 'edit-shortcut': openShortcutSheet(shortcut(id)); break;
+    case 'add-shortcut': openShortcutSheet(null); break;
     case 'select-month': selectedMonth = Number(el.dataset.idx); render(); break;
     case 'move-category': moveCategory(id, Number(el.dataset.dir)); break;
     case 'export': exportData(); break;
