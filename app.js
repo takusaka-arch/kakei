@@ -25,6 +25,22 @@ const CYCLES = {
 
 const ACCOUNT_TYPES = { ordinary: '普通', checking: '当座', savings: '貯蓄' };
 
+// 券面のプリセット色： [名前, 明るい色, 暗い色, 文字色]
+const CARD_FACES = {
+  teal: ['ティール', '#2bb3a8', '#0f5f59', '#fff'],
+  black: ['ブラック', '#4a4a4e', '#0b0b0c', '#fff'],
+  gold: ['ゴールド', '#ecd48a', '#a07c26', '#2b2108'],
+  platinum: ['プラチナ', '#eef0f3', '#9aa1aa', '#1c1c1e'],
+  silver: ['シルバー', '#d5d8dc', '#7d838b', '#1c1c1e'],
+  blue: ['ブルー', '#4f8fe6', '#1c3f8a', '#fff'],
+  navy: ['ネイビー', '#2f4a7a', '#0d1a33', '#fff'],
+  red: ['レッド', '#ea5a5f', '#8e1d22', '#fff'],
+  green: ['グリーン', '#4cb77a', '#1d5e3a', '#fff'],
+  pink: ['ピンク', '#f5a3c2', '#b44d78', '#fff'],
+  purple: ['パープル', '#9b7be0', '#4a2a8c', '#fff'],
+  orange: ['オレンジ', '#f6a04d', '#b4520f', '#fff'],
+};
+
 const DEFAULT_CATEGORIES = [
   ['住居', '🏠'], ['電気', '⚡️'], ['ガス', '🔥'], ['水道', '💧'],
   ['通信費', '📱'], ['保険', '🛡️'], ['サブスク', '🎬'], ['教育', '📚'],
@@ -201,6 +217,61 @@ function scheduleText(cost) {
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// ログインURLは https:// のものだけ使う（javascript: などを開かないため）
+function safeLoginUrl(u) {
+  try {
+    const url = new URL(String(u || '').trim());
+    return url.protocol === 'https:' ? url.href : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+function loginLink(u) {
+  const href = safeLoginUrl(u);
+  return href ? `<a class="login-btn" href="${esc(href)}" target="_blank" rel="noopener noreferrer">ログイン ↗</a>` : '';
+}
+
+// 券面（画像があれば画像、なければプリセット色）
+function cardFaceHtml(c, size = 'thumb') {
+  const img = /^data:image\//.test(c.faceImage || '') ? c.faceImage : '';
+  if (img) return `<div class="cardface ${size}"><img src="${esc(img)}" alt=""></div>`;
+  const [, light, dark, fg] = CARD_FACES[c.faceColor] || CARD_FACES.teal;
+  const style = `background:linear-gradient(135deg, ${light}, ${dark});color:${fg}`;
+  if (size === 'thumb') return `<div class="cardface thumb" style="${style}"><span class="cf-chip"></span></div>`;
+  return `
+    <div class="cardface ${size}" style="${style}">
+      <div class="cf-name">${esc(c.name || 'カード名')}</div>
+      <span class="cf-chip"></span>
+      <div class="cf-num">•••• •••• •••• ${esc(c.last4 || '••••')}</div>
+      <div class="cf-brand">${esc(c.brand || '')}</div>
+    </div>`;
+}
+
+// 画像を横640pxまでに縮小して JPEG の data URL にする
+function shrinkImage(blob, maxW = 640) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const im = new Image();
+    im.onload = () => {
+      const scale = Math.min(1, maxW / im.naturalWidth);
+      const w = Math.max(1, Math.round(im.naturalWidth * scale));
+      const h = Math.max(1, Math.round(im.naturalHeight * scale));
+      const cv = document.createElement('canvas');
+      cv.width = w;
+      cv.height = h;
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(im, 0, 0, w, h);
+      URL.revokeObjectURL(url);
+      resolve(cv.toDataURL('image/jpeg', 0.85));
+    };
+    im.onerror = () => { URL.revokeObjectURL(url); reject(new Error('画像を読み込めませんでした')); };
+    im.src = url;
+  });
 }
 
 const accountName = (a) => (a ? (a.branchName ? `${a.bankName} ${a.branchName}` : a.bankName) : '');
@@ -553,13 +624,17 @@ function renderWallet() {
     const count = db.costs.filter((x) => x.method === 'creditCard' && x.cardId === c.id).length;
     const sub = [c.brand, c.last4 ? `末尾 ${c.last4}` : ''].filter(Boolean).join(' ・ ');
     html += `
-      <button class="row" data-action="edit-card" data-id="${c.id}">
-        <div class="main">
-          <div class="name">💳 ${esc(c.name)}${sub ? ` <span class="meta">${esc(sub)}</span>` : ''}</div>
-          <div class="meta${a ? '' : ' warn'}">↳ ${a ? esc(accountName(a)) : '引き落とし口座 未設定'}${Number(c.paymentDay) ? ` ・ ${dayLabel(c.paymentDay)}` : ''}</div>
-        </div>
-        <div class="right meta">${count}件</div>
-      </button>`;
+      <div class="row wallet-row">
+        <button class="wallet-main" data-action="edit-card" data-id="${c.id}">
+          ${cardFaceHtml(c)}
+          <div class="main">
+            <div class="name">${esc(c.name)}${sub ? ` <span class="meta">${esc(sub)}</span>` : ''}</div>
+            <div class="meta${a ? '' : ' warn'}">↳ ${a ? esc(accountName(a)) : '引き落とし口座 未設定'}${Number(c.paymentDay) ? ` ・ ${dayLabel(c.paymentDay)}` : ''}</div>
+            <div class="meta">固定費 ${count}件</div>
+          </div>
+        </button>
+        ${loginLink(c.loginUrl)}
+      </div>`;
   }
   html += `<button class="row link" data-action="add-card">＋ クレジットカードを追加</button></div>`;
 
@@ -571,14 +646,21 @@ function renderWallet() {
     const cardCount = db.cards.filter((c) => c.accountId === a.id).length;
     const directCount = db.costs.filter((x) => x.method === 'bankDebit' && x.accountId === a.id).length;
     html += `
-      <button class="row" data-action="edit-account" data-id="${a.id}">
-        <div class="main">
-          <div class="name">🏦 ${esc(accountName(a))} <span class="meta">${ACCOUNT_TYPES[a.type] || ''}</span></div>
-          <div class="meta">カード ${cardCount}枚 ・ 直接引き落とし ${directCount}件</div>
-        </div>
-      </button>`;
+      <div class="row wallet-row">
+        <button class="wallet-main" data-action="edit-account" data-id="${a.id}">
+          <span class="emoji">🏦</span>
+          <div class="main">
+            <div class="name">${esc(accountName(a))} <span class="meta">${ACCOUNT_TYPES[a.type] || ''}</span></div>
+            <div class="meta">カード ${cardCount}枚 ・ 直接引き落とし ${directCount}件</div>
+          </div>
+        </button>
+        ${loginLink(a.loginUrl)}
+      </div>`;
   }
   html += `<button class="row link" data-action="add-account">＋ 銀行口座を追加</button></div>`;
+  if (db.cards.some((c) => safeLoginUrl(c.loginUrl)) || db.accounts.some((a) => safeLoginUrl(a.loginUrl))) {
+    html += `<p class="footnote">「ログイン」は登録した公式ページを開くだけです。パスワードはこのアプリに保存されません。ログインはiPhoneのパスキー・パスワード自動入力・Face IDで行ってください。</p>`;
+  }
   return html;
 }
 
@@ -609,7 +691,7 @@ function renderSettings() {
     <input type="file" id="import-file" accept="application/json,.json" hidden>`;
 
   html += sectionTitle('このアプリについて');
-  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">1.4</div></div></div>`;
+  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">1.5</div></div></div>`;
   return html;
 }
 
@@ -672,6 +754,18 @@ function textField(label, name, value, placeholder = '', extra = '') {
 }
 function selectField(label, name, optionsHtml) {
   return `<div class="field"><label for="f-${name}">${label}</label><select id="f-${name}" name="${name}">${optionsHtml}</select></div>`;
+}
+function loginUrlField(value) {
+  return `${sectionTitle('ログイン')}
+    <div class="group">${textField('公式サイトのログインページURL（任意）', 'loginUrl', value, 'https://', 'type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off"')}</div>
+    <p class="footnote">Safariでいつもログインしているページのアドレスをコピーして貼り付けてください。一覧の「ログイン」ボタンでそのページが開きます。パスワードはこのアプリには保存しません。</p>`;
+}
+function checkLoginUrl(raw) {
+  const v = String(raw || '').trim();
+  if (!v) return '';
+  const ok = safeLoginUrl(v);
+  if (!ok) { alert('ログインURLは https:// で始まるアドレスを入力してください'); return null; }
+  return ok;
 }
 function noteField(value) {
   return `<div class="field stack"><label for="f-note">メモ</label><textarea id="f-note" name="note" rows="2">${esc(value)}</textarea></div>`;
@@ -822,7 +916,8 @@ function openCostSheet(cost) {
 
 /* クレジットカード */
 function openCardSheet(c) {
-  const x = c || { name: '', brand: '', last4: '', closingDay: 0, paymentDay: 0, annualFee: '', feeMonth: 0, accountId: '', note: '' };
+  const x = c || { name: '', brand: '', last4: '', closingDay: 0, paymentDay: 0, annualFee: '', feeMonth: 0, accountId: '', note: '', faceColor: 'teal', faceImage: '', loginUrl: '' };
+  let faceImage = x.faceImage || '';
   const accOpts = [['', '未選択'], ...sortedAccounts().map((a) => [a.id, accountName(a)])];
   const paid = c ? sortedCosts().filter((y) => y.method === 'creditCard' && y.cardId === c.id) : [];
   const body = `
@@ -832,6 +927,19 @@ function openCardSheet(c) {
       ${textField('ブランド', 'brand', x.brand, '例：VISA', 'autocomplete="off"')}
       ${textField('番号の末尾4桁（任意）', 'last4', x.last4, '1234', 'inputmode="numeric" maxlength="4" pattern="[0-9]*" autocomplete="off"')}
     </div>
+    ${sectionTitle('券面デザイン')}
+    <div class="group">
+      <div id="face-preview" class="face-preview"></div>
+      <div class="face-actions">
+        <button type="button" class="small-btn" data-face="search">🔎 ネットで探す</button>
+        <button type="button" class="small-btn" data-face="paste">📋 貼り付け</button>
+        <button type="button" class="small-btn" data-face="photo">🖼️ 写真から選ぶ</button>
+        <button type="button" class="small-btn" data-face="clear">画像を外す</button>
+      </div>
+      <input type="file" id="face-file" accept="image/*" hidden>
+      ${selectField('色（画像がないとき）', 'faceColor', options(Object.entries(CARD_FACES).map(([k, v]) => [k, v[0]]), x.faceColor || 'teal'))}
+    </div>
+    <p class="footnote">「ネットで探す」を押すと、カード名で画像検索が開きます。使いたい画像を長押しして「コピー」し、このアプリに戻って「貼り付け」を押してください。うまくいかないときは、画像を「"写真"に保存」してから「写真から選ぶ」を使ってください。カード番号がすべて写った画像は使わないでください。</p>
     ${sectionTitle('引き落とし')}
     <div class="group">
       ${selectField('引き落とし口座', 'accountId', options(accOpts, x.accountId))}
@@ -842,11 +950,12 @@ function openCardSheet(c) {
       ${selectField('年会費の引き落とし月', 'feeMonth', options([[0, '未設定'], ...Array.from({ length: 12 }, (_, i) => [i + 1, `${i + 1}月`])], x.feeMonth || 0))}
     </div>
     ${db.accounts.length ? '' : '<p class="footnote">先に銀行口座を登録すると、引き落とし口座を選べます。</p>'}
+    ${loginUrlField(x.loginUrl)}
     ${sectionTitle('メモ')}
     <div class="group">${noteField(x.note)}</div>
     ${paid.length ? sectionTitle('このカードで払っている固定費') + `<div class="group">${paid.map((y) => `<div class="row"><div class="main">${esc(y.name)}</div><div class="right amount">${costAmount(y)}</div></div>`).join('')}</div>` : ''}`;
 
-  openSheet({
+  const form = openSheet({
     title: c ? 'カードを編集' : 'カードを追加',
     body,
     deleteLabel: 'このカードを削除',
@@ -861,6 +970,8 @@ function openCardSheet(c) {
     onSubmit: (d) => {
       const name = d.name.trim();
       if (!name) { alert('カード名を入力してください'); return false; }
+      const loginUrl = checkLoginUrl(d.loginUrl);
+      if (loginUrl === null) return false;
       const target = c || { id: uid(), createdAt: Date.now() };
       Object.assign(target, {
         name,
@@ -872,17 +983,72 @@ function openCardSheet(c) {
         feeMonth: Number(d.feeMonth) || 0,
         payCycle: Number(d.payCycle) === 2 ? 2 : 1,
         paymentDay: Number(d.paymentDay) || 0,
+        faceColor: CARD_FACES[d.faceColor] ? d.faceColor : 'teal',
+        faceImage,
+        loginUrl,
         note: d.note,
       });
       if (!c) db.cards.push(target);
       save();
     },
   });
+
+  // 券面のプレビューと、画像の取り込み
+  const el = form.elements;
+  const preview = form.querySelector('#face-preview');
+  const clearBtn = form.querySelector('[data-face="clear"]');
+  const fileInput = form.querySelector('#face-file');
+  const refresh = () => {
+    preview.innerHTML = cardFaceHtml({ name: el.name.value.trim(), brand: el.brand.value.trim(), last4: el.last4.value.replace(/\D/g, '').slice(0, 4), faceColor: el.faceColor.value, faceImage }, 'big');
+    clearBtn.hidden = !faceImage;
+  };
+  const useBlob = async (blob) => {
+    try {
+      faceImage = await shrinkImage(blob);
+      refresh();
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+  ['name', 'brand', 'last4', 'faceColor'].forEach((n) => el[n].addEventListener('input', refresh));
+  el.faceColor.addEventListener('change', refresh);
+  fileInput.addEventListener('change', () => {
+    if (fileInput.files[0]) useBlob(fileInput.files[0]);
+    fileInput.value = '';
+  });
+  form.querySelector('.face-actions').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-face]');
+    if (!b) return;
+    switch (b.dataset.face) {
+      case 'search': {
+        const q = `${el.name.value.trim() || 'クレジットカード'} 券面`;
+        window.open(`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(q)}`, '_blank', 'noopener');
+        break;
+      }
+      case 'paste': {
+        try {
+          if (!navigator.clipboard || !navigator.clipboard.read) throw new Error('unsupported');
+          const items = await navigator.clipboard.read();
+          for (const item of items) {
+            const type = item.types.find((t) => t.startsWith('image/'));
+            if (type) { await useBlob(await item.getType(type)); return; }
+          }
+          toast('コピーした画像が見つかりませんでした');
+        } catch (err) {
+          toast('貼り付けできませんでした。「写真から選ぶ」を使ってください');
+        }
+        break;
+      }
+      case 'photo': fileInput.click(); break;
+      case 'clear': faceImage = ''; refresh(); break;
+    }
+  });
+  refresh();
 }
 
 /* 銀行口座 */
 function openAccountSheet(a) {
-  const x = a || { bankName: '', branchName: '', type: 'ordinary', note: '' };
+  const x = a || { bankName: '', branchName: '', type: 'ordinary', note: '', loginUrl: '' };
   const cards = a ? sortedCards().filter((c) => c.accountId === a.id) : [];
   const directs = a ? sortedCosts().filter((y) => y.method === 'bankDebit' && y.accountId === a.id) : [];
   const body = `
@@ -892,6 +1058,7 @@ function openAccountSheet(a) {
       ${textField('支店名（任意）', 'branchName', x.branchName, '例：渋谷支店', 'autocomplete="off"')}
       ${selectField('種類', 'type', options(Object.entries(ACCOUNT_TYPES), x.type))}
     </div>
+    ${loginUrlField(x.loginUrl)}
     ${sectionTitle('メモ')}
     <div class="group">${noteField(x.note)}</div>
     ${cards.length ? sectionTitle('この口座から引き落とされるカード') + `<div class="group">${cards.map((c) => `<div class="row"><div class="main">💳 ${esc(c.name)}</div><div class="right meta">${Number(c.paymentDay) ? dayLabel(c.paymentDay) : ''}</div></div>`).join('')}</div>` : ''}
@@ -913,8 +1080,10 @@ function openAccountSheet(a) {
     onSubmit: (d) => {
       const bankName = d.bankName.trim();
       if (!bankName) { alert('銀行名を入力してください'); return false; }
+      const loginUrl = checkLoginUrl(d.loginUrl);
+      if (loginUrl === null) return false;
       const target = a || { id: uid(), createdAt: Date.now() };
-      Object.assign(target, { bankName, branchName: d.branchName.trim(), type: d.type, note: d.note });
+      Object.assign(target, { bankName, branchName: d.branchName.trim(), type: d.type, loginUrl, note: d.note });
       if (!a) db.accounts.push(target);
       save();
     },
