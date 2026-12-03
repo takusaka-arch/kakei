@@ -294,7 +294,7 @@ function cardFaceHtml(c, size = 'thumb') {
   if (img) return `<div class="cardface ${size}"><img src="${esc(img)}" alt=""></div>`;
   const [, light, dark, fg] = CARD_FACES[c.faceColor] || CARD_FACES.teal;
   const style = `background:linear-gradient(135deg, ${light}, ${dark});color:${fg}`;
-  if (size === 'thumb') return `<div class="cardface thumb" style="${style}"><span class="cf-chip"></span></div>`;
+  if (size !== 'big') return `<div class="cardface ${size}" style="${style}"><span class="cf-chip"></span></div>`;
   return `
     <div class="cardface ${size}" style="${style}">
       <div class="cf-name">${esc(c.name || 'カード名')}</div>
@@ -328,6 +328,15 @@ function shrinkImage(blob, maxW = 640) {
   });
 }
 
+// 支払い方法のマーク。カード払いはそのカードの券面を小さく出す
+function methodIcon(cost) {
+  if (cost.method === 'creditCard') {
+    const c = card(cost.cardId);
+    if (c) return cardFaceHtml(c, 'mini');
+  }
+  return (PAYMENT_METHODS[cost.method] || PAYMENT_METHODS.other).icon;
+}
+
 const accountName = (a) => (a ? (a.branchName ? `${a.bankName} ${a.branchName}` : a.bankName) : '');
 
 function paymentSummary(cost) {
@@ -348,7 +357,6 @@ function paymentSummary(cost) {
 }
 
 function costRow(cost, { showCategory = false, child = false } = {}) {
-  const m = PAYMENT_METHODS[cost.method] || PAYMENT_METHODS.other;
   const cat = category(cost.categoryId);
   const schedule = scheduleText(cost);
   const cycleParts = [schedule ? `${cycleLabel(cost)} ${schedule}` : cycleLabel(cost)];
@@ -362,7 +370,7 @@ function costRow(cost, { showCategory = false, child = false } = {}) {
     <button class="row${isCurrent(cost) ? '' : ' inactive'}${child ? ' child' : ''}" data-action="${cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${cost.feeOfCard || cost.id}">
       <div class="main">
         <div class="name">${esc(cost.name)}</div>
-        <div class="meta">${m.icon} ${esc(paymentSummary(cost))}${showCategory && cat ? ` ・ ${esc(cat.name)}` : ''}</div>
+        <div class="meta">${methodIcon(cost)} ${esc(paymentSummary(cost))}${showCategory && cat ? ` ・ ${esc(cat.name)}` : ''}</div>
       </div>
       <div class="right">
         <div class="amount">${costAmount(cost)}</div>
@@ -443,7 +451,7 @@ function renderSummary() {
       <details>
         <summary class="row">
           <span class="chev">›</span>
-          <div class="main"><div class="name">💳 ${esc(c.name)}</div><div class="meta">${info.join(' ・ ')}</div></div>
+          <div class="main"><div class="name">${cardFaceHtml(c, 'mini')} ${esc(c.name)}</div><div class="meta">${info.join(' ・ ')}</div></div>
           <div class="right amount">${yenRange(sumMonthly(items))}</div>
         </summary>
         ${items.map((x) => costRow(x, { showCategory: true, child: true })).join('')}
@@ -659,7 +667,7 @@ function renderChart() {
       <button class="row" data-action="${it.cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${it.cost.feeOfCard || it.cost.id}">
         <div class="main">
           <div class="name">${esc(it.cost.name)}</div>
-          <div class="meta${it.spread ? ' warn' : ''}">${(PAYMENT_METHODS[it.cost.method] || PAYMENT_METHODS.other).icon} ${notes.join(' ・ ')}</div>
+          <div class="meta${it.spread ? ' warn' : ''}">${methodIcon(it.cost)} ${notes.join(' ・ ')}</div>
         </div>
         <div class="right amount">${yenRange(it)}</div>
       </button>`;
@@ -755,7 +763,7 @@ function renderSettings() {
     <input type="file" id="import-file" accept="application/json,.json" hidden>`;
 
   html += sectionTitle('このアプリについて');
-  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">1.7</div></div></div>`;
+  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">1.8</div></div></div>`;
   return html;
 }
 
@@ -1171,7 +1179,7 @@ function openAccountSheet(a) {
     ${loginUrlField(x)}
     ${sectionTitle('メモ')}
     <div class="group">${noteField(x.note)}</div>
-    ${cards.length ? sectionTitle('この口座から引き落とされるカード') + `<div class="group">${cards.map((c) => `<div class="row"><div class="main">💳 ${esc(c.name)}</div><div class="right meta">${Number(c.paymentDay) ? dayLabel(c.paymentDay) : ''}</div></div>`).join('')}</div>` : ''}
+    ${cards.length ? sectionTitle('この口座から引き落とされるカード') + `<div class="group">${cards.map((c) => `<div class="row"><div class="main">${cardFaceHtml(c, 'mini')} ${esc(c.name)}</div><div class="right meta">${Number(c.paymentDay) ? dayLabel(c.paymentDay) : ''}</div></div>`).join('')}</div>` : ''}
     ${directs.length ? sectionTitle('この口座から直接引き落とされる固定費') + `<div class="group">${directs.map((y) => `<div class="row"><div class="main">${esc(y.name)}</div><div class="right amount">${costAmount(y)}</div></div>`).join('')}</div>` : ''}`;
 
   const form = openSheet({
