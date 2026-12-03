@@ -229,9 +229,51 @@ function safeLoginUrl(u) {
   }
 }
 
-function loginLink(u) {
-  const href = safeLoginUrl(u);
-  return href ? `<a class="login-btn" href="${esc(href)}" target="_blank" rel="noopener noreferrer">ログイン ↗</a>` : '';
+// アプリを開くURL：App Storeのリンク（https）か、アプリ専用のURL（xxxx://）。危ない種類は受け付けない
+const BLOCKED_SCHEMES = ['javascript:', 'data:', 'file:', 'blob:', 'about:', 'vbscript:', 'http:'];
+function safeAppUrl(u) {
+  const v = String(u || '').trim();
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(v)) return '';
+  try {
+    const url = new URL(v);
+    if (BLOCKED_SCHEMES.includes(url.protocol.toLowerCase())) return '';
+    return url.href;
+  } catch (e) {
+    return '';
+  }
+}
+
+function openLinkAttrs(href) {
+  // https は新しい画面で、アプリ専用URLはそのまま（iPhoneがアプリに渡す）
+  return /^https:/i.test(href) ? `href="${esc(href)}" target="_blank" rel="noopener noreferrer"` : `href="${esc(href)}"`;
+}
+
+// 一覧の「ログイン」ボタン。ウェブとアプリの両方があれば、タップ時に選ぶ
+function loginLink(x, kind) {
+  const web = safeLoginUrl(x.loginUrl);
+  const app = safeAppUrl(x.appUrl);
+  if (web && app) return `<button type="button" class="login-btn" data-action="login-choose" data-kind="${kind}" data-id="${x.id}">ログイン ↗</button>`;
+  if (web) return `<a class="login-btn" ${openLinkAttrs(web)}>ログイン ↗</a>`;
+  if (app) return `<a class="login-btn" ${openLinkAttrs(app)}>アプリ ↗</a>`;
+  return '';
+}
+
+function openLoginChooser(x) {
+  if (!x) return;
+  const title = x.bankName ? accountName(x) : x.name;
+  const form = openSheet({
+    title: esc(title),
+    submitLabel: '閉じる',
+    body: `
+      ${sectionTitle('ログイン方法を選ぶ')}
+      <div class="group">
+        <a class="row link-row" ${openLinkAttrs(safeLoginUrl(x.loginUrl))}><span class="emoji">🌐</span><div class="main">ウェブで開く</div><span class="chev">›</span></a>
+        <a class="row link-row" ${openLinkAttrs(safeAppUrl(x.appUrl))}><span class="emoji">📱</span><div class="main">アプリで開く</div><span class="chev">›</span></a>
+      </div>
+      <p class="footnote">ログインはiPhoneのパスキー・パスワード自動入力・Face IDで行ってください。</p>`,
+    onSubmit: () => {},
+  });
+  form.querySelectorAll('a.link-row').forEach((a) => a.addEventListener('click', () => setTimeout(closeSheet, 300)));
 }
 
 // 券面（画像があれば画像、なければプリセット色）
@@ -633,7 +675,7 @@ function renderWallet() {
             <div class="meta">固定費 ${count}件</div>
           </div>
         </button>
-        ${loginLink(c.loginUrl)}
+        ${loginLink(c, 'card')}
       </div>`;
   }
   html += `<button class="row link" data-action="add-card">＋ クレジットカードを追加</button></div>`;
@@ -654,12 +696,12 @@ function renderWallet() {
             <div class="meta">カード ${cardCount}枚 ・ 直接引き落とし ${directCount}件</div>
           </div>
         </button>
-        ${loginLink(a.loginUrl)}
+        ${loginLink(a, 'account')}
       </div>`;
   }
   html += `<button class="row link" data-action="add-account">＋ 銀行口座を追加</button></div>`;
-  if (db.cards.some((c) => safeLoginUrl(c.loginUrl)) || db.accounts.some((a) => safeLoginUrl(a.loginUrl))) {
-    html += `<p class="footnote">「ログイン」は登録した公式ページを開くだけです。パスワードはこのアプリに保存されません。ログインはiPhoneのパスキー・パスワード自動入力・Face IDで行ってください。</p>`;
+  if ([...db.cards, ...db.accounts].some((x) => safeLoginUrl(x.loginUrl) || safeAppUrl(x.appUrl))) {
+    html += `<p class="footnote">「ログイン」「アプリ」は登録した公式ページやアプリを開くだけです。パスワードはこのアプリに保存されません。ログインはiPhoneのパスキー・パスワード自動入力・Face IDで行ってください。</p>`;
   }
   return html;
 }
@@ -691,7 +733,7 @@ function renderSettings() {
     <input type="file" id="import-file" accept="application/json,.json" hidden>`;
 
   html += sectionTitle('このアプリについて');
-  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">1.5.1</div></div></div>`;
+  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">1.6</div></div></div>`;
   return html;
 }
 
@@ -756,10 +798,29 @@ function textField(label, name, value, placeholder = '', extra = '') {
 function selectField(label, name, optionsHtml) {
   return `<div class="field"><label for="f-${name}">${label}</label><select id="f-${name}" name="${name}">${optionsHtml}</select></div>`;
 }
-function loginUrlField(value) {
+const URL_INPUT = 'type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off"';
+function loginUrlField(x) {
   return `${sectionTitle('ログイン')}
-    <div class="group">${textField('公式サイトのログインページURL（任意）', 'loginUrl', value, 'https://', 'type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off"')}</div>
-    <p class="footnote">Safariでいつもログインしているページのアドレスをコピーして貼り付けてください。一覧の「ログイン」ボタンでそのページが開きます。パスワードはこのアプリには保存しません。</p>`;
+    <div class="group">
+      ${textField('ウェブ：ログインページのURL（任意）', 'loginUrl', x.loginUrl, 'https://', URL_INPUT)}
+      ${textField('アプリ：App StoreのリンクかアプリのURL（任意）', 'appUrl', x.appUrl, 'https://apps.apple.com/jp/app/…', URL_INPUT)}
+      <div class="face-actions"><button type="button" class="small-btn" data-action="appstore-search">🔎 App Storeで探す</button></div>
+    </div>
+    <p class="footnote">ウェブ：Safariでいつもログインしているページのアドレスを貼り付けてください。<br>アプリ：「App Storeで探す」で銀行やカードのアプリを開き、共有ボタン→「リンクをコピー」で貼り付けてください。一覧のボタンからApp Storeのページが開くので、「開く」を押すとアプリが起動します。<br>両方登録すると、一覧の「ログイン」を押したときにどちらで開くか選べます。パスワードはこのアプリには保存しません。</p>`;
+}
+function checkAppUrl(raw) {
+  const v = String(raw || '').trim();
+  if (!v) return '';
+  const ok = safeAppUrl(v);
+  if (!ok) { alert('アプリのURLは、App Storeのリンク（https://apps.apple.com/…）か、アプリ専用のURL（xxxx://…）を入力してください'); return null; }
+  return ok;
+}
+function searchAppStore(form) {
+  const el = form && (form.elements.name || form.elements.bankName);
+  const term = (el && el.value.trim()) || '銀行';
+  const a = document.createElement('a');
+  a.href = `itms-apps://search.itunes.apple.com/WebObjects/MZSearch.woa/wa/search?media=software&term=${encodeURIComponent(term)}`;
+  a.click();
 }
 function checkLoginUrl(raw) {
   const v = String(raw || '').trim();
@@ -917,7 +978,7 @@ function openCostSheet(cost) {
 
 /* クレジットカード */
 function openCardSheet(c) {
-  const x = c || { name: '', brand: '', last4: '', closingDay: 0, paymentDay: 0, annualFee: '', feeMonth: 0, accountId: '', note: '', faceColor: 'teal', faceImage: '', loginUrl: '' };
+  const x = c || { name: '', brand: '', last4: '', closingDay: 0, paymentDay: 0, annualFee: '', feeMonth: 0, accountId: '', note: '', faceColor: 'teal', faceImage: '', loginUrl: '', appUrl: '' };
   let faceImage = x.faceImage || '';
   const accOpts = [['', '未選択'], ...sortedAccounts().map((a) => [a.id, accountName(a)])];
   const paid = c ? sortedCosts().filter((y) => y.method === 'creditCard' && y.cardId === c.id) : [];
@@ -951,7 +1012,7 @@ function openCardSheet(c) {
       ${selectField('年会費の引き落とし月', 'feeMonth', options([[0, '未設定'], ...Array.from({ length: 12 }, (_, i) => [i + 1, `${i + 1}月`])], x.feeMonth || 0))}
     </div>
     ${db.accounts.length ? '' : '<p class="footnote">先に銀行口座を登録すると、引き落とし口座を選べます。</p>'}
-    ${loginUrlField(x.loginUrl)}
+    ${loginUrlField(x)}
     ${sectionTitle('メモ')}
     <div class="group">${noteField(x.note)}</div>
     ${paid.length ? sectionTitle('このカードで払っている固定費') + `<div class="group">${paid.map((y) => `<div class="row"><div class="main">${esc(y.name)}</div><div class="right amount">${costAmount(y)}</div></div>`).join('')}</div>` : ''}`;
@@ -973,6 +1034,8 @@ function openCardSheet(c) {
       if (!name) { alert('カード名を入力してください'); return false; }
       const loginUrl = checkLoginUrl(d.loginUrl);
       if (loginUrl === null) return false;
+      const appUrl = checkAppUrl(d.appUrl);
+      if (appUrl === null) return false;
       const target = c || { id: uid(), createdAt: Date.now() };
       Object.assign(target, {
         name,
@@ -987,6 +1050,7 @@ function openCardSheet(c) {
         faceColor: CARD_FACES[d.faceColor] ? d.faceColor : 'teal',
         faceImage,
         loginUrl,
+        appUrl,
         note: d.note,
       });
       if (!c) db.cards.push(target);
@@ -1049,7 +1113,7 @@ function openCardSheet(c) {
 
 /* 銀行口座 */
 function openAccountSheet(a) {
-  const x = a || { bankName: '', branchName: '', type: 'ordinary', note: '', loginUrl: '' };
+  const x = a || { bankName: '', branchName: '', type: 'ordinary', note: '', loginUrl: '', appUrl: '' };
   const cards = a ? sortedCards().filter((c) => c.accountId === a.id) : [];
   const directs = a ? sortedCosts().filter((y) => y.method === 'bankDebit' && y.accountId === a.id) : [];
   const body = `
@@ -1059,7 +1123,7 @@ function openAccountSheet(a) {
       ${textField('支店名（任意）', 'branchName', x.branchName, '例：渋谷支店', 'autocomplete="off"')}
       ${selectField('種類', 'type', options(Object.entries(ACCOUNT_TYPES), x.type))}
     </div>
-    ${loginUrlField(x.loginUrl)}
+    ${loginUrlField(x)}
     ${sectionTitle('メモ')}
     <div class="group">${noteField(x.note)}</div>
     ${cards.length ? sectionTitle('この口座から引き落とされるカード') + `<div class="group">${cards.map((c) => `<div class="row"><div class="main">💳 ${esc(c.name)}</div><div class="right meta">${Number(c.paymentDay) ? dayLabel(c.paymentDay) : ''}</div></div>`).join('')}</div>` : ''}
@@ -1083,8 +1147,10 @@ function openAccountSheet(a) {
       if (!bankName) { alert('銀行名を入力してください'); return false; }
       const loginUrl = checkLoginUrl(d.loginUrl);
       if (loginUrl === null) return false;
+      const appUrl = checkAppUrl(d.appUrl);
+      if (appUrl === null) return false;
       const target = a || { id: uid(), createdAt: Date.now() };
-      Object.assign(target, { bankName, branchName: d.branchName.trim(), type: d.type, loginUrl, note: d.note });
+      Object.assign(target, { bankName, branchName: d.branchName.trim(), type: d.type, loginUrl, appUrl, note: d.note });
       if (!a) db.accounts.push(target);
       save();
     },
@@ -1226,6 +1292,8 @@ document.addEventListener('click', (e) => {
     case 'close-sheet': closeSheet(); break;
     case 'edit-cost': openCostSheet(byId(db.costs, id)); break;
     case 'edit-card': openCardSheet(card(id)); break;
+    case 'login-choose': openLoginChooser(el.dataset.kind === 'card' ? card(id) : account(id)); break;
+    case 'appstore-search': searchAppStore(el.closest('form')); break;
     case 'edit-account': openAccountSheet(account(id)); break;
     case 'edit-category': openCategorySheet(category(id)); break;
     case 'add-card': closeSheet(); openCardSheet(null); break;
