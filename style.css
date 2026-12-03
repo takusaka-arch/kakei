@@ -236,3 +236,8 @@ a.link-row { color: inherit; text-decoration: none; }
 a.link-row:active { background: rgba(127,127,127,0.12); }
 a.link-row .chev { color: var(--sub); font-size: 20px; }
 .group > .face-actions:last-child { border-bottom: 0; }
+
+/* 文中の小さな券面（💳の代わり） */
+.cardface.mini { display: inline-block; width: 26px; border-radius: 3px; vertical-align: -0.2em; box-shadow: 0 0 0 0.5px rgba(0,0,0,0.25); }
+.name .cardface.mini { width: 30px; vertical-align: -0.25em; }
+.cardface.mini .cf-chip { left: 12%; top: 34%; width: 20%; height: 26%; border-radius: 1px; }
