@@ -691,7 +691,7 @@ function renderSettings() {
     <input type="file" id="import-file" accept="application/json,.json" hidden>`;
 
   html += sectionTitle('このアプリについて');
-  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">1.5</div></div></div>`;
+  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">1.5.1</div></div></div>`;
   return html;
 }
 
@@ -733,6 +733,7 @@ function closeSheet() {
   sheetEl.innerHTML = '';
   document.body.style.overflow = '';
   sheetSubmit = null;
+  if (reloadPending) location.reload();
 }
 
 const options = (pairs, selected) =>
@@ -1250,9 +1251,28 @@ document.addEventListener('keydown', (e) => {
 
 render();
 
+// 新しい版が公開されたら、開いたときにすぐ切り替える
+let reloadPending = false;
+function reloadForUpdate() {
+  if (sheetEl.hidden) location.reload();
+  else reloadPending = true; // 編集中は入力が消えないよう、画面を閉じてから
+}
+
 if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController) reloadForUpdate();
+  });
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('sw.js').catch((err) => console.warn('Service worker:', err));
+    navigator.serviceWorker
+      .register('sw.js', { updateViaCache: 'none' })
+      .then((reg) => {
+        // ホーム画面のアプリは閉じずに裏に残ることが多いので、前面に戻ったときにも確認する
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') reg.update().catch(() => {});
+        });
+      })
+      .catch((err) => console.warn('Service worker:', err));
   });
 }
 
