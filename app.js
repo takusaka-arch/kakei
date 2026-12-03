@@ -95,12 +95,15 @@ function normalize(d) {
 
 let db = loadData();
 
-function save() {
+function persist() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
   } catch (e) {
     alert('保存できませんでした: ' + e.message);
   }
+}
+function save() {
+  persist();
   render();
 }
 
@@ -763,7 +766,7 @@ function renderSettings() {
     <input type="file" id="import-file" accept="application/json,.json" hidden>`;
 
   html += sectionTitle('このアプリについて');
-  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">1.8</div></div></div>`;
+  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">1.9</div></div></div>`;
   return html;
 }
 
@@ -838,8 +841,12 @@ function loginUrlField(x) {
         ${textField('App StoreのリンクかアプリのURL', 'appUrl', x.appUrl, 'https://apps.apple.com/jp/app/…', URL_INPUT)}
         <div class="face-actions"><button type="button" class="small-btn" data-action="appstore-search">🔎 App Storeで探す</button></div>
       </div>
+      <div class="face-actions">
+        <button type="button" class="small-btn" data-sc="create">⚡️ ショートカットを作る</button>
+        <button type="button" class="small-btn" data-sc="test">▶︎ 試す</button>
+      </div>
     </div>
-    <p class="footnote">ウェブ：Safariでいつもログインしているページのアドレスを貼り付けてください。<br>アプリ：「設定」タブの「アプリ用ショートカット」に登録したショートカットから選べます。押すとショートカットが動いて、銀行やカードのアプリが直接開きます。${db.shortcuts.length ? '' : '<b>まだ1つも登録されていません。</b>'}<br>両方登録すると、一覧の「ログイン」を押したときにどちらで開くか選べます。パスワードはこのアプリには保存しません。</p>`;
+    <p class="footnote">アプリ：「ショートカットを作る」を押すと、名前をコピーして「ショートカット」アプリの新規作成画面が開きます。「アクションを追加」→「アプリを開く」で銀行やカードのアプリを選び、画面上部のショートカット名をタップして名前を<b>貼り付けて</b>完了してください。こちらへの登録と選択は自動で済みます。戻ったら「試す」で開くか確認できます。<br>ウェブ：Safariでいつもログインしているページのアドレスを貼り付けてください。<br>両方登録すると、一覧の「ログイン」を押したときにどちらで開くか選べます。パスワードはこのアプリには保存しません。</p>`;
 }
 const OTHER_APP = '__other';
 function currentAppChoice(x) {
@@ -854,13 +861,45 @@ function readAppChoice(d) {
   }
   return { appShortcutId: shortcut(d.appShortcutId) ? d.appShortcutId : '', appUrl: '' };
 }
-// 「その他」を選んだときだけURL欄を出す
-function wireAppChoice(form) {
+// 「その他」を選んだときだけURL欄を出す。「ショートカットを作る」「試す」ボタンもここで動かす
+// target：編集中の既存のカード・口座（新規のときは null）
+function wireAppChoice(form, target) {
   const sel = form.elements.appShortcutId;
   const other = form.querySelector('[data-app-other]');
-  const update = () => { other.hidden = sel.value !== OTHER_APP; };
+  const testBtn = form.querySelector('[data-sc="test"]');
+  const update = () => {
+    other.hidden = sel.value !== OTHER_APP;
+    testBtn.hidden = !shortcut(sel.value);
+  };
   sel.addEventListener('change', update);
   update();
+
+  form.querySelector('[data-sc="create"]').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const nameEl = form.elements.name || form.elements.bankName;
+    const name = nameEl.value.trim();
+    if (!name) { toast(form.elements.name ? 'カード名を入力してください' : '銀行名を入力してください'); nameEl.focus(); return; }
+    // 名前をコピー（ショートカット名の欄に貼り付けるため）
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(name).catch(() => {});
+    // 同じ名前があれば使い回し、なければ登録して選ぶ
+    let sc = db.shortcuts.find((y) => y.name === name);
+    if (!sc) {
+      sc = { id: uid(), name };
+      db.shortcuts.push(sc);
+      sel.insertBefore(new Option(name, sc.id), sel.querySelector(`option[value="${OTHER_APP}"]`));
+    }
+    sel.value = sc.id;
+    // 既存のカード・口座は、ショートカットアプリに行っている間に画面が閉じても選択が残るよう、すぐ保存する
+    if (target) target.appShortcutId = sc.id;
+    persist();
+    update();
+    openUrl('shortcuts://create-shortcut');
+  });
+  testBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const sc = shortcut(sel.value);
+    if (sc) openUrl(shortcutUrl(sc.name));
+  });
 }
 function checkAppUrl(raw) {
   const v = String(raw || '').trim();
@@ -1161,7 +1200,7 @@ function openCardSheet(c) {
     }
   });
   refresh();
-  wireAppChoice(form);
+  wireAppChoice(form, c);
 }
 
 /* 銀行口座 */
@@ -1208,7 +1247,7 @@ function openAccountSheet(a) {
       save();
     },
   });
-  wireAppChoice(form);
+  wireAppChoice(form, a);
 }
 
 /* アプリ用ショートカット（名前だけを保存する） */
