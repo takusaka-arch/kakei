@@ -6,6 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
+const APP_VERSION = '2.2.0';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -94,6 +95,36 @@ const currentProfile = () => profile(profiles.current);
 function saveProfiles() {
   localStorage.setItem(PROFILES_KEY, JSON.stringify(profiles));
 }
+
+// ユーザーの色（まとめて表示のマーク・グラフに使う）
+const USER_COLORS = {
+  blue: ['青', '#2f7cf6'],
+  orange: ['オレンジ', '#f08a24'],
+  green: ['緑', '#2fa84f'],
+  pink: ['ピンク', '#e0508c'],
+  purple: ['紫', '#8a5cd6'],
+  teal: ['青緑', '#1e9e95'],
+  brown: ['茶', '#a0673a'],
+  gray: ['グレー', '#7c7c84'],
+};
+function userColor(pid) {
+  const p = profile(pid);
+  if (p && USER_COLORS[p.color]) return USER_COLORS[p.color][1];
+  const keys = Object.keys(USER_COLORS);
+  const i = Math.max(0, profiles.list.findIndex((x) => x.id === pid));
+  return USER_COLORS[keys[i % keys.length]][1];
+}
+// 色の丸の中に、名前の1文字目を入れたマーク
+function userMark(pid) {
+  const p = profile(pid);
+  const ch = p ? [...p.name.trim()][0] || '?' : '?';
+  return `<span class="umark" style="background:${userColor(pid)}" title="${p ? esc(p.name) : ''}">${esc(ch)}</span>`;
+}
+
+// まとめて表示（複数ユーザーの支出を1つの画面に）
+// profiles.combined にまとめるユーザーの id を入れる。null なら1人ずつの表示。
+const combinedPids = () => (Array.isArray(profiles.combined) ? profiles.combined.filter((pid) => profile(pid)) : []);
+const isCombined = () => combinedPids().length >= 2;
 
 function loadData(pid = profiles.current) {
   try {
@@ -188,6 +219,7 @@ const feeCosts = () =>
       cardId: c.id,
       categoryId: '',
       active: true,
+      _pid: c._pid,
     }));
 
 /* ---------- 計算・表示 ---------- */
@@ -404,7 +436,7 @@ function costRow(cost, { showCategory = false, child = false } = {}) {
   return `
     <button class="row${isCurrent(cost) ? '' : ' inactive'}${child ? ' child' : ''}" data-action="${cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${cost.feeOfCard || cost.id}">
       <div class="main">
-        <div class="name">${esc(cost.name)}</div>
+        <div class="name">${markOf(cost)}${esc(cost.name)}</div>
         <div class="meta">${methodIcon(cost)} ${esc(paymentSummary(cost))}${showCategory && cat ? ` ・ ${esc(cat.name)}` : ''}</div>
       </div>
       <div class="right">
@@ -430,14 +462,57 @@ const TABS = {
   settings: { title: '設定', render: renderSettings },
 };
 
+// そのユーザーのデータ（今開いているユーザーなら編集中の db）
+const dataOf = (pid) => (pid === profiles.current ? db : peekData(pid));
+
+// まとめて表示用に、各ユーザーのデータを1つにつなげる。
+// id は「ユーザーid~元のid」にして、ユーザーをまたいでぶつからないようにする（_pid に持ち主）。
+const PID_SEP = '~';
+const joinId = (pid, id) => (id ? `${pid}${PID_SEP}${id}` : '');
+function splitId(id) {
+  const i = String(id || '').indexOf(PID_SEP);
+  return i < 0 ? null : { pid: id.slice(0, i), id: id.slice(i + 1) };
+}
+function mergedData() {
+  const out = { version: 1, updatedAt: 0, categories: [], accounts: [], cards: [], costs: [], shortcuts: [] };
+  for (const pid of combinedPids()) {
+    const d = dataOf(pid);
+    const j = (id) => joinId(pid, id);
+    out.categories.push(...d.categories.map((x) => ({ ...x, id: j(x.id), _pid: pid })));
+    out.shortcuts.push(...d.shortcuts.map((x) => ({ ...x, id: j(x.id), _pid: pid })));
+    out.accounts.push(...d.accounts.map((x) => ({ ...x, id: j(x.id), appShortcutId: j(x.appShortcutId), _pid: pid })));
+    out.cards.push(...d.cards.map((x) => ({ ...x, id: j(x.id), accountId: j(x.accountId), appShortcutId: j(x.appShortcutId), _pid: pid })));
+    out.costs.push(
+      ...d.costs.map((x) => ({ ...x, id: j(x.id), categoryId: j(x.categoryId), accountId: j(x.accountId), cardId: j(x.cardId), _pid: pid }))
+    );
+  }
+  return out;
+}
+// 一覧の名前の前に付けるマーク（まとめて表示のときだけ）
+const markOf = (x) => (x && x._pid ? userMark(x._pid) : '');
+
 function render() {
   const tab = TABS[currentTab];
+  const combined = isCombined();
   document.getElementById('title').textContent = tab.title;
-  document.getElementById('actions').innerHTML = tab.add
+  document.getElementById('actions').innerHTML = tab.add && !(combined && currentTab === 'settings')
     ? '<button class="icon-btn" data-action="add" aria-label="追加">＋</button>'
     : '';
   renderProfileButton();
-  document.getElementById('view').innerHTML = syncBanner() + tab.render();
+  let body;
+  if (combined) {
+    // 表示している間だけ、db を全員分をつなげたものに差し替える
+    const own = db;
+    db = mergedData();
+    try {
+      body = currentTab === 'settings' ? renderCombinedSettings() : tab.render();
+    } finally {
+      db = own;
+    }
+  } else {
+    body = tab.render();
+  }
+  document.getElementById('view').innerHTML = syncBanner() + body;
   document.querySelectorAll('.tabbar button').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === currentTab);
   });
@@ -450,17 +525,38 @@ function renderCosts() {
     return `<div class="empty"><div class="big">📋</div>支出がありません。<br>右上の＋から、電気代や携帯代などを登録しましょう。</div>`;
   }
   const active = costs.filter(isCurrent).concat(fees);
+  const combined = isCombined();
+  let byUser = '';
+  if (combined) {
+    // ユーザーごとの小計
+    byUser = combinedPids()
+      .map((pid) => {
+        const mine = active.filter((c) => c._pid === pid);
+        return `<div class="row"><div class="main">${userMark(pid)}${esc(profile(pid).name)}</div><div class="right"><div class="amount">${yenRange(sumMonthly(mine))}<span class="meta"> / 月</span></div><div class="meta">年間 ${yenRange(sumYearly(mine))}</div></div></div>`;
+      })
+      .join('');
+  }
   let html = `
     <div class="group">
-      <div class="row total"><div class="main">月あたり</div><div class="right amount">${yenRange(sumMonthly(active))}</div></div>
+      <div class="row total"><div class="main">${combined ? '全員の月あたり' : '月あたり'}</div><div class="right amount">${yenRange(sumMonthly(active))}</div></div>
       <div class="row"><div class="main">年間</div><div class="right amount">${yenRange(sumYearly(active))}</div></div>
+      ${byUser}
     </div>
-    <p class="footnote">今月の時点で支払っているものの合計です（停止中・開始前・終了済みは含みません）。毎月以外の支払いは月あたりに換算しています。</p>`;
+    <p class="footnote">今月の時点で支払っているものの合計です（停止中・開始前・終了済みは含みません）。毎月以外の支払いは月あたりに換算しています。${combined ? '<br>まとめて表示しています。行をタップすると、その人のデータとして編集できます。' : ''}</p>`;
 
-  const groups = sortedCategories().map((cat) => ({
-    title: `${cat.icon} ${esc(cat.name)}`,
-    items: costs.filter((c) => c.categoryId === cat.id),
-  }));
+  // 同じ名前のカテゴリーは1つにまとめる（まとめて表示のとき、ユーザーごとのカテゴリーを合わせるため）
+  const groups = [];
+  const byName = new Map();
+  for (const cat of sortedCategories()) {
+    const key = combined ? trimmed(cat.name) : cat.id;
+    if (!byName.has(key)) {
+      const g = { title: `${cat.icon} ${esc(cat.name)}`, ids: new Set(), items: [] };
+      byName.set(key, g);
+      groups.push(g);
+    }
+    byName.get(key).ids.add(cat.id);
+  }
+  for (const g of groups) g.items = costs.filter((c) => g.ids.has(c.categoryId));
   groups.push({ title: '❔ 未分類', items: costs.filter((c) => !category(c.categoryId)) });
   groups.push({ title: '💳 カード年会費', items: fees });
 
@@ -487,7 +583,7 @@ function renderSummary() {
       <details>
         <summary class="row">
           <span class="chev">›</span>
-          <div class="main"><div class="name">${cardFaceHtml(c, 'mini')} ${esc(c.name)}</div><div class="meta">${info.join(' ・ ')}</div></div>
+          <div class="main"><div class="name">${markOf(c)}${cardFaceHtml(c, 'mini')} ${esc(c.name)}</div><div class="meta">${info.join(' ・ ')}</div></div>
           <div class="right amount">${yenRange(sumMonthly(items))}</div>
         </summary>
         ${items.map((x) => costRow(x, { showCategory: true, child: true })).join('')}
@@ -501,7 +597,7 @@ function renderSummary() {
     const cards = sortedCards().filter((c) => c.accountId === a.id);
     if (directs.length === 0 && cards.length === 0) continue;
     const total = cards.reduce((s, c) => addRange(s, sumMonthly(paidByCard(c))), sumMonthly(directs));
-    html += sectionTitle(`🏦 ${esc(accountName(a))}`, `${yenRange(total)} / 月`);
+    html += sectionTitle(`${markOf(a)}🏦 ${esc(accountName(a))}`, `${yenRange(total)} / 月`);
     html += `<div class="group">${directs.map((x) => costRow(x, { showCategory: true })).join('')}${cards.map(cardBlock).join('')}</div>`;
   }
 
@@ -578,7 +674,7 @@ function debitShift(cost) {
 // from〜to の各月に銀行から出ていく金額と内訳
 function monthlyDebits(from, to) {
   const result = new Map();
-  for (let i = from; i <= to; i++) result.set(i, { lo: 0, hi: 0, items: [] });
+  for (let i = from; i <= to; i++) result.set(i, { lo: 0, hi: 0, items: [], byPid: {} });
   const all = sortedCosts().concat(feeCosts());
   for (const cost of all) {
     const shift = debitShift(cost);
@@ -588,6 +684,7 @@ function monthlyDebits(from, to) {
       const slot = result.get(i + shift);
       slot.lo += ch.lo;
       slot.hi += ch.hi;
+      if (cost._pid) slot.byPid[cost._pid] = (slot.byPid[cost._pid] || 0) + ch.lo;
       slot.items.push({ cost, lo: ch.lo, hi: ch.hi, spread: ch.spread, usedIn: shift ? i : null });
     }
   }
@@ -608,6 +705,7 @@ function niceScale(v, ticks = 4) {
 const shortYen = (v) => (v >= 10000 ? `${Math.round((v / 10000) * 10) / 10}万` : `${Math.round(v).toLocaleString('ja-JP')}`);
 
 function renderChart() {
+  const combined = isCombined();
   const now = nowIndex();
   const from = now - 12;
   const to = now + 12;
@@ -643,7 +741,24 @@ function renderChart() {
       // 上の角だけ丸めた棒
       return `<path class="bar ${cls}${extra}" d="M${x},${y0} V${y1 + rr} Q${x},${y1} ${x + rr},${y1} H${x + barW - rr} Q${x + barW},${y1} ${x + barW},${y1 + rr} V${y0} Z"/>`;
     };
-    if (d.hi > d.lo) {
+    if (combined) {
+      // ユーザーの色で積み上げる（金額の幅は一番上に）
+      let acc = 0;
+      const pids = combinedPids().filter((pid) => d.byPid[pid] > 0);
+      pids.forEach((pid, k) => {
+        const v = d.byPid[pid];
+        const y0 = y(acc), y1 = y(acc + v);
+        acc += v;
+        if (y0 - y1 <= 0.5) return;
+        const top = k === pids.length - 1 && d.hi <= d.lo;
+        const rr = top ? Math.min(r, y0 - y1) : 0;
+        svg += `<path class="ubar ${cls}" style="fill:${userColor(pid)}" d="M${x},${y0} V${y1 + rr} Q${x},${y1} ${x + rr},${y1} H${x + barW - rr} Q${x + barW},${y1} ${x + barW},${y1 + rr} V${y0} Z"/>`;
+      });
+      if (d.hi > d.lo) {
+        const gap = d.lo > 0 ? (2 * max) / plotH : 0;
+        svg += bar(d.lo + gap, d.hi, ' range');
+      }
+    } else if (d.hi > d.lo) {
       svg += bar(0, d.lo, '');
       const gap = d.lo > 0 ? (2 * max) / plotH : 0; // 2px のすき間
       svg += bar(d.lo + gap, d.hi, ' range');
@@ -680,9 +795,14 @@ function renderChart() {
     <div class="group chart-card">
       ${svg}
       <div class="legend">
-        <span><i class="sw now"></i>今月</span>
+        ${
+          combined
+            ? combinedPids().map((pid) => `<span><i class="sw" style="background:${userColor(pid)}"></i>${esc(profile(pid).name)}</span>`).join('') +
+              '<span>濃い色が今月</span>'
+            : `<span><i class="sw now"></i>今月</span>
         <span><i class="sw future"></i>これから</span>
-        <span><i class="sw past"></i>過去</span>
+        <span><i class="sw past"></i>過去</span>`
+        }
         <span><i class="sw range"></i>金額の幅</span>
       </div>
     </div>
@@ -702,7 +822,7 @@ function renderChart() {
     html += `
       <button class="row" data-action="${it.cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${it.cost.feeOfCard || it.cost.id}">
         <div class="main">
-          <div class="name">${esc(it.cost.name)}</div>
+          <div class="name">${markOf(it.cost)}${esc(it.cost.name)}</div>
           <div class="meta${it.spread ? ' warn' : ''}">${methodIcon(it.cost)} ${notes.join(' ・ ')}</div>
         </div>
         <div class="right amount">${yenRange(it)}</div>
@@ -726,7 +846,7 @@ function renderWallet() {
         <button class="wallet-main" data-action="edit-card" data-id="${c.id}">
           ${cardFaceHtml(c)}
           <div class="main">
-            <div class="name">${esc(c.name)}${sub ? ` <span class="meta">${esc(sub)}</span>` : ''}</div>
+            <div class="name">${markOf(c)}${esc(c.name)}${sub ? ` <span class="meta">${esc(sub)}</span>` : ''}</div>
             <div class="meta${a ? '' : ' warn'}">↳ ${a ? esc(accountName(a)) : '引き落とし口座 未設定'}${Number(c.paymentDay) ? ` ・ ${dayLabel(c.paymentDay)}` : ''}</div>
             <div class="meta">支出 ${count}件</div>
           </div>
@@ -748,7 +868,7 @@ function renderWallet() {
         <button class="wallet-main" data-action="edit-account" data-id="${a.id}">
           <span class="emoji">🏦</span>
           <div class="main">
-            <div class="name">${esc(accountName(a))} <span class="meta">${ACCOUNT_TYPES[a.type] || ''}</span></div>
+            <div class="name">${markOf(a)}${esc(accountName(a))} <span class="meta">${ACCOUNT_TYPES[a.type] || ''}</span></div>
             <div class="meta">カード ${cardCount}枚 ・ 直接引き落とし ${directCount}件</div>
           </div>
         </button>
@@ -769,13 +889,16 @@ function renderSettings() {
   for (const p of profiles.list) {
     const cur = p.id === profiles.current;
     html += `<button class="row" data-action="edit-profile" data-id="${p.id}">
-      <span class="emoji">${cur ? '✓' : ''}</span>
-      <div class="main"><div class="name">${esc(p.name)}</div><div class="meta">${p.google ? `🔗 ${esc(p.google.email)}` : 'Google未連携（このiPhoneだけに保存）'}</div></div>
-      ${cur && p.google ? `<div class="right meta">${esc(syncStatusText())}</div>` : ''}
+      <span class="emoji">${userMark(p.id)}</span>
+      <div class="main"><div class="name">${esc(p.name)}${cur ? ' <span class="meta">（表示中）</span>' : ''}</div><div class="meta">${p.google ? `🔗 ${esc(p.google.email)}` : 'Google未連携（このiPhoneだけに保存）'}</div></div>
+      ${cur && p.google ? `<div class="right meta">${esc(syncStatusText(p.id))}</div>` : ''}
     </button>`;
   }
   html += `<button class="row link" data-action="add-profile">＋ ユーザーを追加</button>`;
-  if (profiles.list.length > 1) html += `<button class="row link" data-action="transfer">⇄ 支出・カード・口座をユーザー間でコピー・移動</button>`;
+  if (profiles.list.length > 1) {
+    html += `<button class="row link" data-action="combine-choose">👥 複数のユーザーをまとめて表示</button>`;
+    html += `<button class="row link" data-action="transfer">⇄ 支出・カード・口座をユーザー間でコピー・移動</button>`;
+  }
   html += '</div>';
   html += `<p class="footnote">ユーザーごとに、支出・カード・口座・カテゴリーなどを別々に保存します。画面左上の名前をタップすると切り替えられます。<br>Googleアカウントと連携すると、変更するたびにそのアカウントのGoogleドライブ（アプリ専用の見えない場所）へ自動で保存します。</p>`;
 
@@ -814,7 +937,34 @@ function renderSettings() {
     <input type="file" id="import-file" accept="application/json,.json" hidden>`;
 
   html += sectionTitle('このアプリについて');
-  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">2.1.0</div></div></div>`;
+  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">${APP_VERSION}</div></div></div>`;
+  return html;
+}
+
+// まとめて表示のときの設定タブ（カテゴリーやバックアップはユーザーごとの表示で行う）
+function renderCombinedSettings() {
+  const pids = combinedPids();
+  let html = sectionTitle('まとめて表示');
+  html += `<div class="group">
+    <div class="row"><div class="main">${pids.map((pid) => `${userMark(pid)}${esc(profile(pid).name)}`).join('　')}</div></div>
+    <button class="row link" data-action="combine-choose">まとめるユーザーを選び直す</button>
+  </div>
+  <p class="footnote">1人ずつの表示に戻すときは、画面左上の「👥」をタップしてユーザーを選びます。<br>カテゴリー・アプリ用ショートカット・バックアップは、1人ずつの表示に戻してから設定してください。</p>`;
+  html += sectionTitle('ユーザーとGoogle連携');
+  html += '<div class="group">';
+  for (const p of profiles.list) {
+    html += `<button class="row" data-action="edit-profile" data-id="${p.id}">
+      <span class="emoji">${userMark(p.id)}</span>
+      <div class="main"><div class="name">${esc(p.name)}</div><div class="meta">${p.google ? `🔗 ${esc(p.google.email)}` : 'Google未連携（このiPhoneだけに保存）'}</div></div>
+      ${p.google ? `<div class="right meta">${esc(syncStatusText(p.id))}</div>` : ''}
+    </button>`;
+  }
+  html += `<button class="row link" data-action="add-profile">＋ ユーザーを追加</button>`;
+  html += `<button class="row link" data-action="transfer">⇄ 支出・カード・口座をユーザー間でコピー・移動</button>`;
+  html += '</div>';
+  html += `<p class="footnote">名前をタップすると、名前・マークの色の変更やGoogle連携ができます。</p>`;
+  html += sectionTitle('このアプリについて');
+  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">${APP_VERSION}</div></div></div>`;
   return html;
 }
 
@@ -822,6 +972,7 @@ function renderSettings() {
 
 const sheetEl = document.getElementById('sheet');
 let sheetSubmit = null;
+let sheetOwner = null; // まとめて表示で編集するとき、どのユーザーのデータか
 
 function openSheet({ title, body, onSubmit, onDelete, deleteLabel, submitLabel = '保存' }) {
   sheetEl.innerHTML = `
@@ -832,6 +983,7 @@ function openSheet({ title, body, onSubmit, onDelete, deleteLabel, submitLabel =
         <button type="submit" class="text-btn strong r">${submitLabel}</button>
       </div>
       <div class="sheet-body">
+        ${isCombined() && sheetOwner ? `<div class="sheet-owner">${userMark(sheetOwner)}「${esc(profile(sheetOwner).name)}」のデータ</div>` : ''}
         ${body}
         ${onDelete ? `<button type="button" class="danger-btn" data-action="sheet-delete">${deleteLabel}</button>` : ''}
       </div>
@@ -856,9 +1008,10 @@ function closeSheet() {
   sheetEl.innerHTML = '';
   document.body.style.overflow = '';
   sheetSubmit = null;
+  sheetOwner = null;
   if (conflictResolve) { const r = conflictResolve; conflictResolve = null; r(null); }
   if (reloadPending) { location.reload(); return; }
-  if (syncDeferred) { syncDeferred = false; setTimeout(() => syncNow(), 0); }
+  if (syncDeferred) { syncDeferred = false; setTimeout(() => syncAll(), 0); }
 }
 
 const options = (pairs, selected) =>
@@ -1414,23 +1567,47 @@ function openAddMenu() {
 
 /* ---------- ユーザーの切り替え ---------- */
 
+// 同期の状態が一番気になるもの（まとめて表示のときの丸印に使う）
+const SYNC_RANK = ['conflict', 'needAuth', 'error', 'offline', 'syncing', 'ok', 'idle'];
+function worstSyncStatus(pids) {
+  const list = pids.filter((pid) => profile(pid) && profile(pid).google).map((pid) => syncStateOf(pid).status);
+  if (!list.length) return null;
+  return list.sort((a, b) => SYNC_RANK.indexOf(a) - SYNC_RANK.indexOf(b))[0];
+}
+
 function renderProfileButton() {
+  const btn = document.getElementById('profile-btn');
+  if (isCombined()) {
+    const st = worstSyncStatus(combinedPids());
+    const dot = st ? `<span class="sync-dot ${st}"></span>` : '';
+    btn.innerHTML = `👥 まとめ（${combinedPids().length}人） ▾${dot}`;
+    return;
+  }
   const p = currentProfile();
-  const dot = p.google ? `<span class="sync-dot ${syncState.status}"></span>` : '';
-  document.getElementById('profile-btn').innerHTML = `👤 ${esc(p.name)} ▾${dot}`;
+  const dot = p.google ? `<span class="sync-dot ${syncStateOf(p.id).status}"></span>` : '';
+  btn.innerHTML = `${userMark(p.id)}${esc(p.name)} ▾${dot}`;
 }
 
 function openProfileSwitcher() {
+  const combined = isCombined();
   const body = `
     <div class="group" style="margin-top:16px">
       ${profiles.list
         .map(
           (p) => `<button type="button" class="row" data-action="switch-to" data-id="${p.id}">
-            <span class="emoji">${p.id === profiles.current ? '✓' : ''}</span>
-            <div class="main"><div class="name">${esc(p.name)}</div><div class="meta">${p.google ? esc(p.google.email) : 'Google未連携'}</div></div>
+            <span class="emoji">${!combined && p.id === profiles.current ? '✓' : ''}</span>
+            <div class="main"><div class="name">${userMark(p.id)}${esc(p.name)}</div><div class="meta">${p.google ? esc(p.google.email) : 'Google未連携'}</div></div>
           </button>`
         )
         .join('')}
+      ${
+        profiles.list.length > 1
+          ? `<button type="button" class="row" data-action="combine-choose">
+            <span class="emoji">${combined ? '✓' : ''}</span>
+            <div class="main"><div class="name">👥 まとめて表示</div><div class="meta">${combined ? combinedPids().map((pid) => esc(profile(pid).name)).join('・') : '複数のユーザーの支出を1つの画面で見る'}</div></div>
+          </button>`
+          : ''
+      }
       <button type="button" class="row link" data-action="add-profile">＋ ユーザーを追加</button>
     </div>
     <p class="footnote">ユーザーの名前の変更・削除・Google連携は「設定」タブで行えます。</p>`;
@@ -1438,30 +1615,104 @@ function openProfileSwitcher() {
 }
 
 async function switchProfile(pid) {
-  if (pid === profiles.current || !profile(pid)) return;
-  await flushSync(); // 前のユーザーの未保存分を先にGoogleへ送る
-  profiles.current = pid;
+  const wasCombined = isCombined();
+  if (!profile(pid) || (pid === profiles.current && !wasCombined)) return;
+  if (pid !== profiles.current) {
+    await flushSync(); // 前のユーザーの未保存分を先にGoogleへ送る
+    profiles.current = pid;
+    db = loadData(pid);
+  }
+  profiles.combined = null;
   saveProfiles();
-  db = loadData(pid);
   selectedMonth = null;
-  syncState = { status: 'idle', message: '' };
   render();
   window.scrollTo(0, 0);
   toast(`${currentProfile().name} に切り替えました`);
   syncNow();
 }
 
+// まとめるユーザーを選ぶ
+function openCombineSheet() {
+  const chosen = isCombined() ? combinedPids() : profiles.list.map((p) => p.id);
+  const form = openSheet({
+    title: 'まとめて表示',
+    submitLabel: '表示',
+    body: `
+      ${sectionTitle('まとめるユーザー')}
+      <div class="group">
+        ${profiles.list
+          .map(
+            (p) => `<label class="row pick">
+              <input type="checkbox" name="u-${p.id}" ${chosen.includes(p.id) ? 'checked' : ''}>
+              <div class="main"><div class="name">${userMark(p.id)}${esc(p.name)}</div><div class="meta">${p.google ? esc(p.google.email) : 'Google未連携'}</div></div>
+            </label>`
+          )
+          .join('')}
+      </div>
+      <p class="footnote">選んだユーザーの支出・カード・口座を1つの画面に並べます。どのユーザーのものかは、名前の前の色の丸（名前の1文字目）でわかります。色は「設定」のユーザーの編集で変えられます。<br>Googleと連携しているユーザーは、表示するときにGoogleドライブから最新を読み込みます。</p>`,
+    onSubmit: (d) => {
+      const pids = profiles.list.map((p) => p.id).filter((pid) => d[`u-${pid}`]);
+      if (pids.length < 2) { alert('2人以上選んでください'); return false; }
+      showCombined(pids);
+    },
+  });
+  return form;
+}
+
+function showCombined(pids) {
+  profiles.combined = pids;
+  saveProfiles();
+  selectedMonth = null;
+  render();
+  window.scrollTo(0, 0);
+  toast(`${pids.length}人分をまとめて表示しています`);
+  syncAll();
+}
+
+// まとめて表示で、あるユーザーのデータを編集する前に、db をそのユーザーのデータにする
+function useProfileData(pid) {
+  if (!profile(pid) || pid === profiles.current) return;
+  flushSync(); // 前のユーザーの未保存分を先にGoogleへ送る（待たずに進めてよい）
+  profiles.current = pid;
+  saveProfiles();
+  db = loadData(pid);
+}
+
+// まとめて表示で「＋」を押したとき、どのユーザーに追加するかを選ぶ
+function pickUserThen(title, fn) {
+  const form = openSheet({
+    title,
+    submitLabel: '',
+    body: `
+      <p class="footnote" style="margin-top:16px">どのユーザーに追加しますか？</p>
+      <div class="group">
+        ${combinedPids()
+          .map((pid) => `<button type="button" class="row" data-pick="${pid}"><div class="main"><div class="name">${userMark(pid)}${esc(profile(pid).name)}</div></div><span class="chev">›</span></button>`)
+          .join('')}
+      </div>`,
+    onSubmit: () => {},
+  });
+  form.querySelectorAll('[data-pick]').forEach((b) =>
+    b.addEventListener('click', () => {
+      closeSheet();
+      useProfileData(b.dataset.pick);
+      sheetOwner = b.dataset.pick;
+      fn();
+    })
+  );
+}
+
 function openProfileSheet(p) {
   const linked = p && p.google;
-  const isCur = p && p.id === profiles.current;
+  const isCur = p && syncTargets().includes(p.id); // 同期の対象（今表示しているユーザー）
   let google = '';
   if (p) {
     google = sectionTitle('Googleアカウント');
     if (linked) {
       google += `<div class="group">
           <div class="row"><span class="emoji">🔗</span><div class="main"><div class="name">${esc(p.google.email)}</div>
-            ${isCur ? `<div class="meta">${esc(syncStatusText())}</div>` : ''}</div></div>
-          ${isCur ? `<button type="button" class="row link" data-action="sync-now">今すぐ同期</button>` : ''}
+            ${isCur ? `<div class="meta">${esc(syncStatusText(p.id))}</div>` : ''}</div></div>
+          ${isCur ? `<button type="button" class="row link" data-action="sync-now" data-id="${p.id}">今すぐ同期</button>` : ''}
           <button type="button" class="row link" data-action="google-connect" data-id="${p.id}">${isCur && tokenFor(p.id) ? 'Googleに接続し直す' : 'Googleに再接続'}</button>
           <button type="button" class="row link" style="color:var(--danger)" data-action="google-unlink" data-id="${p.id}">連携を解除</button>
         </div>
@@ -1477,7 +1728,11 @@ function openProfileSheet(p) {
     title: p ? 'ユーザーを編集' : 'ユーザーを追加',
     body: `
       ${sectionTitle('ユーザー')}
-      <div class="group">${textField('名前', 'name', p ? p.name : '', '例：家族', 'required autocomplete="off"')}</div>
+      <div class="group">
+        ${textField('名前', 'name', p ? p.name : '', '例：家族', 'required autocomplete="off"')}
+        ${selectField('マークの色', 'color', options([['', '自動'], ...Object.entries(USER_COLORS).map(([k, [label]]) => [k, label])], p ? p.color || '' : ''))}
+      </div>
+      <p class="footnote">まとめて表示のとき、支出の名前の前に、この色の丸に名前の1文字目を入れたマークが付きます。</p>
       ${p ? '' : '<p class="footnote">新しいユーザーは、カテゴリーだけが入った空の状態から始まります。</p>'}
       ${google}`,
     deleteLabel: 'このユーザーを削除',
@@ -1492,12 +1747,16 @@ function openProfileSheet(p) {
       const name = d.name.trim();
       if (!name) { alert('名前を入力してください'); return false; }
       if (profiles.list.some((x) => x.name === name && x !== p)) { alert('同じ名前のユーザーがすでにいます'); return false; }
+      const color = USER_COLORS[d.color] ? d.color : '';
       if (p) {
         p.name = name;
+        if (color) p.color = color;
+        else delete p.color;
         saveProfiles();
         render();
       } else {
         const np = { id: uid(), name };
+        if (color) np.color = color;
         profiles.list.push(np);
         saveProfiles();
         setTimeout(() => switchProfile(np.id), 0);
@@ -1511,10 +1770,15 @@ function deleteProfile(pid) {
   profiles.list = profiles.list.filter((x) => x.id !== pid);
   localStorage.removeItem(dataKey(pid));
   localStorage.removeItem(syncKey(pid));
+  delete syncStates[pid];
+  if (Array.isArray(profiles.combined)) {
+    profiles.combined = profiles.combined.filter((x) => x !== pid);
+    if (profiles.combined.length < 2) profiles.combined = null;
+  }
   if (profiles.current === pid) {
-    profiles.current = profiles.list[0].id;
+    if (pushTimer) { clearTimeout(pushTimer); pushTimer = null; }
+    profiles.current = isCombined() ? combinedPids()[0] : profiles.list[0].id;
     db = loadData();
-    syncState = { status: 'idle', message: '' };
     syncNow();
   }
   saveProfiles();
@@ -1926,53 +2190,69 @@ function tokenFor(pid) {
 }
 const redirectUri = () => location.origin + location.pathname.replace(/index\.html$/, '');
 
-// status: idle / syncing / ok / needAuth / offline / error / conflict
-let syncState = { status: 'idle', message: '' };
-function setSync(status, message = '') {
-  syncState = { status, message };
+// status: idle / syncing / ok / needAuth / offline / error / conflict（ユーザーごと）
+const syncStates = {};
+const syncStateOf = (pid) => syncStates[pid] || { status: 'idle', message: '' };
+// 同期するユーザー（まとめて表示ならまとめている全員、ふだんは今のユーザー）
+const syncTargets = () => (isCombined() ? combinedPids() : [profiles.current]);
+function syncAll() {
+  return Promise.all(syncTargets().map((pid) => syncNow({ pid })));
+}
+function setSync(pid, status, message = '') {
+  syncStates[pid] = { status, message };
+  if (!syncTargets().includes(pid)) return;
   renderProfileButton();
   if (sheetEl.hidden && currentTab === 'settings') render();
   else {
-    const banner = document.querySelector('.sync-banner');
+    const banner = document.querySelector('.sync-banners');
     if (banner) banner.outerHTML = syncBanner();
     else if (sheetEl.hidden && ['needAuth', 'error', 'conflict'].includes(status)) render();
   }
 }
 
-function syncStatusText() {
-  const m = syncMeta();
+function syncStatusText(pid = profiles.current) {
+  const m = syncMeta(pid);
   const at = m.lastSync ? new Date(m.lastSync).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-  switch (syncState.status) {
+  switch (syncStateOf(pid).status) {
     case 'syncing': return '同期中…';
     case 'needAuth': return '再接続が必要です';
     case 'offline': return 'オフライン';
-    case 'error': return `同期できませんでした`;
+    case 'error': return '同期できませんでした';
     case 'conflict': return 'どちらのデータを使うか選んでください';
     default: return at ? `${at} に同期` : '';
   }
 }
 
 function syncBanner() {
-  const p = currentProfile();
-  if (!p.google) return '';
-  const dirty = db.updatedAt !== syncMeta().syncedAt;
-  let text = '';
-  let btn = '';
-  if (syncState.status === 'needAuth') {
-    text = dirty
-      ? `変更がまだGoogleドライブ（${esc(p.google.email)}）に保存されていません。`
-      : `Googleドライブ（${esc(p.google.email)}）の最新データを読み込むには、再接続してください。`;
-    btn = `<button class="small-btn" data-action="google-connect" data-id="${p.id}">再接続</button>`;
-  } else if (syncState.status === 'error') {
-    text = `Googleドライブと同期できませんでした。${esc(syncState.message)}`;
-    btn = `<button class="small-btn" data-action="sync-now">もう一度</button>`;
-  } else if (syncState.status === 'conflict') {
-    text = 'このiPhoneとGoogleドライブの両方でデータが変わっています。';
-    btn = `<button class="small-btn" data-action="sync-now">選ぶ</button>`;
-  } else {
-    return '';
+  const combined = isCombined();
+  const parts = [];
+  for (const pid of syncTargets()) {
+    const p = profile(pid);
+    if (!p || !p.google) continue;
+    const st = syncStateOf(pid);
+    const who = combined ? `${userMark(pid)}<b>${esc(p.name)}</b>：` : '';
+    const dirty = dataOf(pid).updatedAt !== syncMeta(pid).syncedAt;
+    let text = '';
+    let btn = '';
+    if (st.status === 'needAuth') {
+      text = dirty
+        ? `変更がまだGoogleドライブ（${esc(p.google.email)}）に保存されていません。`
+        : combined
+          ? `Googleのログインが切れているため、このiPhoneに残っているデータで表示しています。最新を読み込むには再接続してください。`
+          : `Googleドライブ（${esc(p.google.email)}）の最新データを読み込むには、再接続してください。`;
+      btn = `<button class="small-btn" data-action="google-connect" data-id="${p.id}">再接続</button>`;
+    } else if (st.status === 'error') {
+      text = `Googleドライブと同期できませんでした。${esc(st.message)}`;
+      btn = `<button class="small-btn" data-action="sync-now" data-id="${p.id}">もう一度</button>`;
+    } else if (st.status === 'conflict') {
+      text = 'このiPhoneとGoogleドライブの両方でデータが変わっています。';
+      btn = `<button class="small-btn" data-action="sync-now" data-id="${p.id}">選ぶ</button>`;
+    } else {
+      continue;
+    }
+    parts.push(`<div class="sync-banner"><div class="main">${who}${text}</div>${btn}</div>`);
   }
-  return `<div class="sync-banner"><div class="main">${text}</div>${btn}</div>`;
+  return parts.length ? `<div class="sync-banners">${parts.join('')}</div>` : '';
 }
 
 function startGoogleAuth(pid) {
@@ -2037,7 +2317,7 @@ async function completeAuth(auth) {
   // ユーザーとGoogleアカウントの取り違えを防ぐ
   if (p.google && p.google.email !== email) {
     alert(`「${p.name}」は ${p.google.email} と連携しています。\n${email} ではなく、${p.google.email} でログインしてください。`);
-    setSync('needAuth');
+    setSync(p.id, 'needAuth');
     return;
   }
   const other = profiles.list.find((x) => x !== p && x.google && x.google.email === email);
@@ -2055,7 +2335,8 @@ async function completeAuth(auth) {
   setSyncMeta(p.id, { token: auth.token, tokenExp: auth.tokenExp });
   render();
   if (first) toast(`${p.name} を ${email} と連携しました`);
-  await syncNow();
+  if (!syncTargets().includes(p.id)) syncNow({ pid: p.id });
+  await syncAll();
 }
 
 function unlinkGoogle(pid) {
@@ -2065,7 +2346,7 @@ function unlinkGoogle(pid) {
   delete p.google;
   saveProfiles();
   localStorage.removeItem(syncKey(pid));
-  if (pid === profiles.current) syncState = { status: 'idle', message: '' };
+  delete syncStates[pid];
   closeSheet();
   render();
 }
@@ -2126,8 +2407,8 @@ async function uploadDriveFile(pid, body, fileId) {
 
 const isEmptyData = (d) => !d.costs.length && !d.cards.length && !d.accounts.length;
 
-let syncing = null;
-let syncAgain = false;
+const syncing = {}; // ユーザーごとの、同期中の Promise
+const syncAgain = new Set();
 let syncDeferred = false;
 let pushTimer = null;
 
@@ -2137,97 +2418,109 @@ function schedulePush() {
   pushTimer = setTimeout(() => { pushTimer = null; syncNow(); }, 1500);
 }
 
+// 今のユーザーの、まだ送っていない変更をすぐ送る
 async function flushSync() {
+  const pid = profiles.current;
   if (pushTimer) {
     clearTimeout(pushTimer);
     pushTimer = null;
-    syncDeferred = false;
-    await syncNow({ force: true });
+    await syncNow({ force: true, pid });
   }
-  if (syncing) await syncing.catch(() => {});
+  if (syncing[pid]) await syncing[pid].catch(() => {});
 }
 
-// Googleドライブと比べて、新しいほうに合わせる
-async function syncNow({ force = false } = {}) {
-  const pid = profiles.current;
-  const p = currentProfile();
-  if (!p.google || !GOOGLE_CLIENT_ID) return;
-  if (syncing) { syncAgain = true; return syncing; }
+// そのユーザーのデータを置き換える（今開いているユーザーなら db も）
+function storeData(pid, d) {
+  if (pid === profiles.current) {
+    db = d;
+    writeLocal();
+  } else {
+    localStorage.setItem(dataKey(pid), JSON.stringify(d));
+  }
+}
+
+// Googleドライブと比べて、新しいほうに合わせる（pid のユーザーについて）
+async function syncNow({ force = false, pid = profiles.current } = {}) {
+  const p = profile(pid);
+  if (!p || !p.google || !GOOGLE_CLIENT_ID) return;
+  if (syncing[pid]) { syncAgain.add(pid); return syncing[pid]; }
   // 編集画面を開いている間はデータを入れ替えない（閉じたら同期する）
   if (!force && !sheetEl.hidden) { syncDeferred = true; return; }
-  if (!tokenFor(pid)) { setSync('needAuth'); return; }
-  if (!navigator.onLine) { setSync('offline'); return; }
-  setSync('syncing');
-  syncing = (async () => {
+  if (!tokenFor(pid)) { setSync(pid, 'needAuth'); return; }
+  if (!navigator.onLine) { setSync(pid, 'offline'); return; }
+  setSync(pid, 'syncing');
+  syncing[pid] = (async () => {
     const meta = syncMeta(pid);
     const push = async () => {
-      const at = db.updatedAt;
-      const f = await uploadDriveFile(pid, JSON.stringify(db), meta.fileId);
+      const d = dataOf(pid);
+      const at = d.updatedAt;
+      const f = await uploadDriveFile(pid, JSON.stringify(d), meta.fileId);
       setSyncMeta(pid, { fileId: f.id, syncedAt: at, remoteModified: f.modifiedTime, lastSync: Date.now() });
     };
     let deferred = false;
     const pull = (remote, file) => {
       // 取りに行っている間に編集画面が開かれたら、入力が消えないよう閉じてからにする
       if (!sheetEl.hidden) { deferred = syncDeferred = true; return; }
-      db = remote;
-      writeLocal();
+      storeData(pid, remote);
       setSyncMeta(pid, { fileId: file.id, syncedAt: remote.updatedAt, remoteModified: file.modifiedTime, lastSync: Date.now() });
       render();
     };
     try {
       const file = await findDriveFile(pid);
-      if (pid !== profiles.current) return;
-      const localDirty = db.updatedAt !== meta.syncedAt;
+      const localDirty = () => dataOf(pid).updatedAt !== meta.syncedAt;
       if (!file) {
         meta.fileId = null;
         await push();
       } else if (file.modifiedTime === meta.remoteModified && file.id === meta.fileId) {
         // ドライブ側は前回から変わっていない
-        if (localDirty) await push();
+        if (localDirty()) await push();
         else setSyncMeta(pid, { lastSync: Date.now() });
       } else {
         meta.fileId = file.id;
         const remote = await downloadDriveFile(pid, file.id);
-        if (pid !== profiles.current) return;
-        if (!localDirty || isEmptyData(db) || remote.updatedAt === db.updatedAt) pull(remote, file);
+        const local = dataOf(pid);
+        if (!localDirty() || isEmptyData(local) || remote.updatedAt === local.updatedAt) pull(remote, file);
         else if (isEmptyData(remote)) await push();
         else {
-          setSync('conflict');
-          const choice = await chooseConflict(remote);
-          if (pid !== profiles.current) return;
+          setSync(pid, 'conflict');
+          // ほかの画面（別のユーザーの「どちらを使いますか」など）が開いていたら、あとで選んでもらう
+          if (!sheetEl.hidden) return;
+          const choice = await chooseConflict(pid, remote);
           if (choice === 'remote') pull(remote, file);
           else if (choice === 'local') await push();
           else return; // 選ばずに閉じた
         }
       }
-      setSync(deferred ? 'idle' : 'ok');
+      setSync(pid, deferred ? 'idle' : 'ok');
     } catch (e) {
-      if (e instanceof NeedAuth) setSync('needAuth');
-      else if (!navigator.onLine) setSync('offline');
-      else setSync('error', e.message);
+      if (e instanceof NeedAuth) setSync(pid, 'needAuth');
+      else if (!navigator.onLine) setSync(pid, 'offline');
+      else setSync(pid, 'error', e.message);
       console.warn('sync:', e);
     }
   })().finally(() => {
-    syncing = null;
-    if (syncAgain) { syncAgain = false; syncNow(); }
+    delete syncing[pid];
+    if (syncAgain.has(pid)) { syncAgain.delete(pid); syncNow({ pid }); }
   });
-  return syncing;
+  return syncing[pid];
 }
 
 let conflictResolve = null;
-function chooseConflict(remote) {
+function chooseConflict(pid, remote) {
   const fmt = (t) => (t ? new Date(t).toLocaleString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '不明');
   const count = (d) => `支出 ${d.costs.length}件・カード ${d.cards.length}枚・口座 ${d.accounts.length}件`;
+  const p = profile(pid);
+  const local = dataOf(pid);
   return new Promise((resolve) => {
     conflictResolve = resolve;
     const form = openSheet({
       title: 'どちらを使いますか？',
       submitLabel: '',
       body: `
-        <p class="footnote" style="margin-top:16px">このiPhoneとGoogleドライブ（${esc(currentProfile().google.email)}）の両方でデータが変わっています。使うほうを選んでください。選ばなかったほうは上書きされます。</p>
+        <p class="footnote" style="margin-top:16px">「${esc(p.name)}」のデータが、このiPhoneとGoogleドライブ（${esc(p.google.email)}）の両方で変わっています。使うほうを選んでください。選ばなかったほうは上書きされます。</p>
         <div class="group" style="margin-top:12px">
           <button type="button" class="row" data-choice="remote"><span class="emoji">☁️</span><div class="main"><div class="name">Googleドライブのデータ</div><div class="meta">${fmt(remote.updatedAt)} 更新・${count(remote)}</div></div></button>
-          <button type="button" class="row" data-choice="local"><span class="emoji">📱</span><div class="main"><div class="name">このiPhoneのデータ</div><div class="meta">${fmt(db.updatedAt)} 更新・${count(db)}</div></div></button>
+          <button type="button" class="row" data-choice="local"><span class="emoji">📱</span><div class="main"><div class="name">このiPhoneのデータ</div><div class="meta">${fmt(local.updatedAt)} 更新・${count(local)}</div></div></button>
         </div>`,
       onSubmit: () => {},
     });
@@ -2307,9 +2600,20 @@ document.addEventListener('click', (e) => {
 
   const el = e.target.closest('[data-action]');
   if (!el) return;
-  const id = el.dataset.id;
+  let id = el.dataset.id;
+  // まとめて表示の一覧から開くときは、そのユーザーのデータに切り替えてから元の id で開く
+  const owner = isCombined() ? splitId(id) : null;
+  if (owner && profile(owner.pid) && ['edit-cost', 'edit-card', 'edit-account', 'login-choose'].includes(el.dataset.action)) {
+    useProfileData(owner.pid);
+    sheetOwner = owner.pid;
+    id = owner.id;
+  }
+  const inView = !!el.closest('#view');
   switch (el.dataset.action) {
-    case 'add': TABS[currentTab].add(); break;
+    case 'add':
+      if (isCombined()) pickUserThen(currentTab === 'wallet' ? '追加' : '支出を追加', TABS[currentTab].add);
+      else TABS[currentTab].add();
+      break;
     case 'close-sheet': closeSheet(); break;
     case 'edit-cost': openCostSheet(byId(db.costs, id)); break;
     case 'edit-card': openCardSheet(card(id)); break;
@@ -2317,8 +2621,17 @@ document.addEventListener('click', (e) => {
     case 'appstore-search': searchAppStore(el.closest('form')); break;
     case 'edit-account': openAccountSheet(account(id)); break;
     case 'edit-category': openCategorySheet(category(id)); break;
-    case 'add-card': closeSheet(); openCardSheet(null); break;
-    case 'add-account': closeSheet(); openAccountSheet(null); break;
+    case 'add-card':
+      if (isCombined() && inView) { pickUserThen('クレジットカードを追加', () => openCardSheet(null)); break; }
+      { const o = sheetOwner; closeSheet(); sheetOwner = o; }
+      openCardSheet(null);
+      break;
+    case 'add-account':
+      if (isCombined() && inView) { pickUserThen('銀行口座を追加', () => openAccountSheet(null)); break; }
+      { const o = sheetOwner; closeSheet(); sheetOwner = o; }
+      openAccountSheet(null);
+      break;
+    case 'combine-choose': closeSheet(); openCombineSheet(); break;
     case 'add-category': openCategorySheet(null); break;
     case 'edit-shortcut': openShortcutSheet(shortcut(id)); break;
     case 'add-shortcut': openShortcutSheet(null); break;
@@ -2333,7 +2646,7 @@ document.addEventListener('click', (e) => {
     case 'edit-profile': openProfileSheet(profile(id)); break;
     case 'google-connect': startGoogleAuth(id || profiles.current); break;
     case 'google-unlink': unlinkGoogle(id); break;
-    case 'sync-now': closeSheet(); syncNow(); break;
+    case 'sync-now': closeSheet(); if (id) syncNow({ pid: id }); else syncAll(); break;
   }
 });
 
@@ -2358,14 +2671,14 @@ if (authResponse && authResponse.pid && authResponse.pid !== profiles.current) {
 render();
 if (authResponse && authResponse.error) setTimeout(() => alert(authResponse.error), 300);
 else if (authResponse) completeAuth(authResponse);
-else syncNow();
+else syncAll();
 
 // 前面に戻ったとき・通信が戻ったときに、Googleドライブの最新を確かめる
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') syncNow();
+  if (document.visibilityState === 'visible') syncAll();
   else if (pushTimer) flushSync(); // 裏に回る前に未保存の変更を送る
 });
-window.addEventListener('online', () => syncNow());
+window.addEventListener('online', () => syncAll());
 
 // 新しい版が公開されたら、開いたときにすぐ切り替える
 let reloadPending = false;
