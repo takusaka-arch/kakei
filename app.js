@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.2.1';
+const APP_VERSION = '2.3.0';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -890,7 +890,7 @@ function renderSettings() {
     const cur = p.id === profiles.current;
     html += `<button class="row" data-action="edit-profile" data-id="${p.id}">
       <span class="emoji">${userMark(p.id)}</span>
-      <div class="main"><div class="name">${esc(p.name)}${cur ? ' <span class="meta">（表示中）</span>' : ''}</div><div class="meta">${p.google ? `🔗 ${esc(p.google.email)}` : 'Google未連携（このiPhoneだけに保存）'}</div></div>
+      <div class="main"><div class="name">${esc(p.name)}${cur ? ' <span class="meta">（表示中）</span>' : ''}</div><div class="meta">${p.google ? `${encConfig(p.id) ? '🔒' : '🔗'} ${esc(p.google.email)}` : 'Google未連携（このiPhoneだけに保存）'}</div></div>
       ${cur && p.google ? `<div class="right meta">${esc(syncStatusText(p.id))}</div>` : ''}
     </button>`;
   }
@@ -955,7 +955,7 @@ function renderCombinedSettings() {
   for (const p of profiles.list) {
     html += `<button class="row" data-action="edit-profile" data-id="${p.id}">
       <span class="emoji">${userMark(p.id)}</span>
-      <div class="main"><div class="name">${esc(p.name)}</div><div class="meta">${p.google ? `🔗 ${esc(p.google.email)}` : 'Google未連携（このiPhoneだけに保存）'}</div></div>
+      <div class="main"><div class="name">${esc(p.name)}</div><div class="meta">${p.google ? `${encConfig(p.id) ? '🔒' : '🔗'} ${esc(p.google.email)}` : 'Google未連携（このiPhoneだけに保存）'}</div></div>
       ${p.google ? `<div class="right meta">${esc(syncStatusText(p.id))}</div>` : ''}
     </button>`;
   }
@@ -1010,6 +1010,7 @@ function closeSheet() {
   sheetSubmit = null;
   sheetOwner = null;
   if (conflictResolve) { const r = conflictResolve; conflictResolve = null; r(null); }
+  if (encSheetCancel) { const f = encSheetCancel; encSheetCancel = null; f(); }
   if (reloadPending) { location.reload(); return; }
   if (syncDeferred) { syncDeferred = false; setTimeout(() => syncAll(), 0); }
 }
@@ -1736,7 +1737,8 @@ function openProfileSheet(p) {
       </div>
       <p class="footnote">まとめて表示のとき、支出の名前の前に、この色の丸に名前の1文字目を入れたマークが付きます。</p>
       ${p ? '' : '<p class="footnote">新しいユーザーは、カテゴリーだけが入った空の状態から始まります。</p>'}
-      ${google}`,
+      ${google}
+      ${encSection(p)}`,
     deleteLabel: 'このユーザーを削除',
     onDelete:
       p && profiles.list.length > 1
@@ -1772,6 +1774,7 @@ function deleteProfile(pid) {
   profiles.list = profiles.list.filter((x) => x.id !== pid);
   localStorage.removeItem(dataKey(pid));
   localStorage.removeItem(syncKey(pid));
+  forgetEncryption(pid);
   delete syncStates[pid];
   if (Array.isArray(profiles.combined)) {
     profiles.combined = profiles.combined.filter((x) => x !== pid);
@@ -2124,7 +2127,9 @@ async function runTransfer({ toPid, mode, sel, choices }) {
           else drive = { fileId: file ? file.id : null };
         } catch (e) {
           console.warn('transfer:', e);
-          driveNote = 'Googleドライブに接続できなかったため、このiPhoneにだけ保存しました。';
+          driveNote = e instanceof NeedKey
+            ? 'Googleドライブのデータは暗号化されていて、このiPhoneに鍵がないため、このiPhoneにだけ保存しました。'
+            : 'Googleドライブに接続できなかったため、このiPhoneにだけ保存しました。';
         }
       }
       if (driveNote) driveNote += `「${to.name}」に切り替えたときに同期されます。`;
@@ -2140,7 +2145,7 @@ async function runTransfer({ toPid, mode, sel, choices }) {
 
     if (drive) {
       try {
-        const f = await uploadDriveFile(toPid, JSON.stringify(dest), drive.fileId);
+        const f = await uploadDriveFile(toPid, dest, drive.fileId);
         setSyncMeta(toPid, { fileId: f.id, syncedAt: dest.updatedAt, remoteModified: f.modifiedTime, lastSync: Date.now() });
       } catch (e) {
         console.warn('transfer:', e);
@@ -2208,7 +2213,7 @@ function setSync(pid, status, message = '') {
   else {
     const banner = document.querySelector('.sync-banners');
     if (banner) banner.outerHTML = syncBanner();
-    else if (sheetEl.hidden && ['needAuth', 'error', 'conflict'].includes(status)) render();
+    else if (sheetEl.hidden && ['needAuth', 'needKey', 'error', 'conflict'].includes(status)) render();
   }
 }
 
@@ -2218,6 +2223,7 @@ function syncStatusText(pid = profiles.current) {
   switch (syncStateOf(pid).status) {
     case 'syncing': return '同期中…';
     case 'needAuth': return '再接続が必要です';
+    case 'needKey': return '鍵が必要です';
     case 'offline': return 'オフライン';
     case 'error': return '同期できませんでした';
     case 'conflict': return 'どちらのデータを使うか選んでください';
@@ -2243,6 +2249,9 @@ function syncBanner() {
           ? `Googleのログインが切れているため、このiPhoneに残っているデータで表示しています。最新を読み込むには再接続してください。`
           : `Googleドライブ（${esc(p.google.email)}）の最新データを読み込むには、再接続してください。`;
       btn = `<button class="small-btn" data-action="google-connect" data-id="${p.id}">再接続</button>`;
+    } else if (st.status === 'needKey') {
+      text = `Googleドライブのデータは暗号化されています。このiPhoneに鍵を入れると同期できます。`;
+      btn = `<button class="small-btn" data-action="enc-restore" data-id="${p.id}">鍵を入れる</button>`;
     } else if (st.status === 'error') {
       text = `Googleドライブと同期できませんでした。${esc(st.message)}`;
       btn = `<button class="small-btn" data-action="sync-now" data-id="${p.id}">もう一度</button>`;
@@ -2379,13 +2388,18 @@ async function findDriveFile(pid) {
 
 async function downloadDriveFile(pid, id) {
   const res = await driveFetch(pid, `https://www.googleapis.com/drive/v3/files/${id}?alt=media`);
-  const parsed = await res.json();
+  const parsed = await decodeFromDrive(pid, await res.json());
   if (!parsed || !Array.isArray(parsed.costs)) throw new Error('（Googleドライブのデータの形式が違います）');
   return normalize(parsed);
 }
 
-// body は JSON 文字列。新しいファイルなら作る。戻り値は { id, modifiedTime }
-async function uploadDriveFile(pid, body, fileId) {
+// data はそのユーザーのデータ（暗号化していれば暗号化して送る）。新しいファイルなら作る。戻り値は { id, modifiedTime }
+async function uploadDriveFile(pid, data, fileId) {
+  const f = await uploadDriveBody(pid, await encodeForDrive(pid, data), fileId);
+  encUploaded(pid);
+  return f;
+}
+async function uploadDriveBody(pid, body, fileId) {
   if (fileId) {
     const res = await driveFetch(pid, `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media&fields=id,modifiedTime`, {
       method: 'PATCH',
@@ -2456,7 +2470,7 @@ async function syncNow({ force = false, pid = profiles.current } = {}) {
     const push = async () => {
       const d = dataOf(pid);
       const at = d.updatedAt;
-      const f = await uploadDriveFile(pid, JSON.stringify(d), meta.fileId);
+      const f = await uploadDriveFile(pid, d, meta.fileId);
       setSyncMeta(pid, { fileId: f.id, syncedAt: at, remoteModified: f.modifiedTime, lastSync: Date.now() });
     };
     let deferred = false;
@@ -2468,6 +2482,12 @@ async function syncNow({ force = false, pid = profiles.current } = {}) {
       render();
     };
     try {
+      // 暗号化しているのに、このiPhoneに鍵がない
+      const enc = encConfig(pid);
+      if (enc) {
+        const k = await getDataKey(pid);
+        if (!k || k.keyId !== enc.keyId) throw new NeedKey(pid);
+      }
       const file = await findDriveFile(pid);
       const localDirty = () => dataOf(pid).updatedAt !== meta.syncedAt;
       if (!file) {
@@ -2493,9 +2513,11 @@ async function syncNow({ force = false, pid = profiles.current } = {}) {
           else return; // 選ばずに閉じた
         }
       }
+      if (!deferred) await encAfterSync(pid, push);
       setSync(pid, deferred ? 'idle' : 'ok');
     } catch (e) {
       if (e instanceof NeedAuth) setSync(pid, 'needAuth');
+      else if (e instanceof NeedKey) setSync(pid, 'needKey');
       else if (!navigator.onLine) setSync(pid, 'offline');
       else setSync(pid, 'error', e.message);
       console.warn('sync:', e);
@@ -2649,6 +2671,7 @@ document.addEventListener('click', (e) => {
     case 'google-connect': startGoogleAuth(id || profiles.current); break;
     case 'google-unlink': unlinkGoogle(id); break;
     case 'sync-now': closeSheet(); if (id) syncNow({ pid: id }); else syncAll(); break;
+    default: encAction(el.dataset.action, id || profiles.current);
   }
 });
 
@@ -2671,9 +2694,15 @@ if (authResponse && authResponse.pid && authResponse.pid !== profiles.current) {
   db = loadData();
 }
 render();
-if (authResponse && authResponse.error) setTimeout(() => alert(authResponse.error), 300);
-else if (authResponse) completeAuth(authResponse);
-else syncAll();
+// 暗号化の鍵を読み込んでから同期する
+preloadKeys()
+  .catch((e) => console.warn('keys:', e))
+  .then(() => {
+    render();
+    if (authResponse && authResponse.error) setTimeout(() => alert(authResponse.error), 300);
+    else if (authResponse) completeAuth(authResponse);
+    else syncAll();
+  });
 
 // 前面に戻ったとき・通信が戻ったときに、Googleドライブの最新を確かめる
 document.addEventListener('visibilitychange', () => {

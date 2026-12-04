@@ -280,3 +280,16 @@ label.row.pick input[type=checkbox] { flex: 0 0 auto; width: 22px; height: 22px;
 .sync-banners .sync-banner .umark { vertical-align: -0.1em; }
 .chart .ubar.past { fill-opacity: 0.4; }
 .chart .ubar.future { fill-opacity: 0.7; }
+
+/* 暗号化 */
+.row.link.strong { font-weight: 600; }
+.enc-code {
+  margin: 12px 4px 4px; padding: 14px 12px; border-radius: 12px; background: rgba(127,127,127,.14);
+  font: 600 20px/1.5 ui-monospace, Menlo, monospace; letter-spacing: 1px; text-align: center; word-break: break-all;
+  user-select: all; -webkit-user-select: all;
+}
+.enc-input { font: 600 17px ui-monospace, Menlo, monospace; letter-spacing: 1px; width: 100%; }
+.qr-box { margin: 12px auto; width: 240px; max-width: 80%; background: #fff; border-radius: 12px; padding: 8px; }
+.qr-box svg { display: block; width: 100%; height: auto; }
+.qr-video { margin: 12px auto; width: 100%; max-width: 360px; aspect-ratio: 1; overflow: hidden; border-radius: 16px; background: #000; }
+.qr-video video { width: 100%; height: 100%; object-fit: cover; }
