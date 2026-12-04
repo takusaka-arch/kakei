@@ -1,12 +1,15 @@
 // オフラインで動くように、アプリ本体をキャッシュする。
 // ファイルを更新したら VERSION を上げる。
-const VERSION = 'v17';
+const VERSION = 'v18';
 const CACHE = `kakei-${VERSION}`;
 const FILES = [
   './',
   './index.html',
   './style.css',
+  './secure.js',
   './app.js',
+  './vendor/jsQR.min.js',
+  './vendor/qrcode.min.js',
   './manifest.webmanifest',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',
