@@ -260,3 +260,8 @@ a.link-row .chev { color: var(--sub); font-size: 20px; }
 }
 .sync-banner .main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .sync-banner .small-btn { flex: 0 0 auto; }
+
+/* ユーザー間のコピー・移動 */
+label.row.pick { cursor: pointer; gap: 10px; }
+label.row.pick input[type=checkbox] { flex: 0 0 auto; width: 22px; height: 22px; accent-color: var(--accent); margin: 0; }
+.footnote.warn-text { color: var(--warn); }
