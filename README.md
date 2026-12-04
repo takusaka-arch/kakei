@@ -45,7 +45,7 @@ Windows のパソコンのブラウザで行えます。
    - アプリケーションの種類：**ウェブ アプリケーション**
    - 承認済みの JavaScript 生成元：`https://takusaka-arch.github.io`
    - 承認済みのリダイレクト URI：`https://takusaka-arch.github.io/kakei/`
-5. できあがった **クライアント ID**（`xxxx.apps.googleusercontent.com`）を `app.js` の `GOOGLE_CLIENT_ID` に入れる
+5. できあがった **クライアント ID**（`xxxx.apps.googleusercontent.com`）を `app.js` の `GOOGLE_CLIENT_ID` に入れる（設定済み）
 
 テスト中のアプリなので、連携するときに「Google はこのアプリを確認していません」と出ます。**詳細** →「固定費（安全ではないページ）に移動」で進めてください（自分で作ったアプリなので問題ありません）。テストユーザーに入れていないアカウントでは連携できません。
 

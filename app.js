@@ -812,7 +812,7 @@ function renderSettings() {
     <input type="file" id="import-file" accept="application/json,.json" hidden>`;
 
   html += sectionTitle('このアプリについて');
-  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">2.0</div></div></div>`;
+  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">2.0.1</div></div></div>`;
   return html;
 }
 
@@ -1523,7 +1523,7 @@ function deleteProfile(pid) {
  * パスワードはアプリに一切保存しない。 */
 
 // Google Cloud で発行した「OAuth クライアント ID」（ウェブ アプリケーション）。公開しても問題ない値。
-const GOOGLE_CLIENT_ID = '';
+const GOOGLE_CLIENT_ID = '588899245688-ij4qecfd5q8pprnufpnjb44t06do1di5.apps.googleusercontent.com';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 const DRIVE_FILE = 'kakei-data.json';
 const OAUTH_KEY = 'kakei-oauth';
