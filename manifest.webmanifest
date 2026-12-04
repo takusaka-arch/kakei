@@ -1,7 +1,7 @@
 {
-  "name": "固定費",
-  "short_name": "固定費",
-  "description": "固定費と、カード・引き落とし口座を管理するアプリ",
+  "name": "支出管理",
+  "short_name": "支出管理",
+  "description": "支出と、カード・引き落とし口座を管理するアプリ",
   "lang": "ja",
   "start_url": "./",
   "scope": "./",
