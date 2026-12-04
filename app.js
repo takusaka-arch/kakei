@@ -1,7 +1,7 @@
 'use strict';
 
 /* =========================================================
- * 固定費 — 固定費と、カード・引き落とし口座を管理する
+ * 支出管理 — 支出と、カード・引き落とし口座を管理する
  * データはユーザー（自分・家族など）ごとに、この端末のブラウザ（localStorage）に保存する。
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
@@ -172,7 +172,7 @@ function inPeriod(cost, idx) {
 const isCurrent = (cost) => cost.active && inPeriod(cost, nowIndex());
 const activeCosts = () => sortedCosts().filter(isCurrent);
 
-// カードの年会費を、毎年の固定費として扱うための仮の項目（保存はしない）
+// カードの年会費を、毎年の支出として扱うための仮の項目（保存はしない）
 const feeCosts = () =>
   sortedCards()
     .filter((c) => Number(c.annualFee) > 0)
@@ -194,7 +194,7 @@ const feeCosts = () =>
 
 const months = (cost) =>
   cost.cycle === 'multiyear' ? 12 * (Number(cost.years) || 1) : (CYCLES[cost.cycle] || CYCLES.monthly).months;
-// 金額は { lo, hi }（最小・最大）で扱う。幅がない固定費は lo と hi が同じ。
+// 金額は { lo, hi }（最小・最大）で扱う。幅がない支出は lo と hi が同じ。
 const minAmount = (cost) => Number(cost.amount) || 0;
 const maxAmount = (cost) => (cost.isRange ? Math.max(Number(cost.amountMax) || 0, minAmount(cost)) : minAmount(cost));
 const amountRange = (cost) => ({ lo: minAmount(cost), hi: maxAmount(cost) });
@@ -423,7 +423,7 @@ function sectionTitle(left, right = '') {
 let currentTab = 'costs';
 
 const TABS = {
-  costs: { title: '固定費', render: renderCosts, add: () => openCostSheet(null) },
+  costs: { title: '支出', render: renderCosts, add: () => openCostSheet(null) },
   summary: { title: '支払い方法別', render: renderSummary },
   chart: { title: '月別の支出', render: renderChart },
   wallet: { title: 'カード・口座', render: renderWallet, add: openAddMenu },
@@ -447,7 +447,7 @@ function renderCosts() {
   const costs = sortedCosts();
   const fees = feeCosts();
   if (costs.length === 0 && fees.length === 0) {
-    return `<div class="empty"><div class="big">📋</div>固定費がありません。<br>右上の＋から、電気代や携帯代などを登録しましょう。</div>`;
+    return `<div class="empty"><div class="big">📋</div>支出がありません。<br>右上の＋から、電気代や携帯代などを登録しましょう。</div>`;
   }
   const active = costs.filter(isCurrent).concat(fees);
   let html = `
@@ -475,7 +475,7 @@ function renderCosts() {
 function renderSummary() {
   const costs = activeCosts().concat(feeCosts());
   if (costs.length === 0) {
-    return `<div class="empty"><div class="big">📊</div>表示する固定費がありません。</div>`;
+    return `<div class="empty"><div class="big">📊</div>表示する支出がありません。</div>`;
   }
   const paidByCard = (c) => costs.filter((x) => x.method === 'creditCard' && x.cardId === c.id);
 
@@ -494,7 +494,7 @@ function renderSummary() {
       </details>`;
   };
 
-  let html = `<p class="footnote" style="margin-top:0">金額は月あたりに換算しています（年払いは12で割った額）。停止中の固定費は含みません。カードの行をタップすると内訳が開きます。</p>`;
+  let html = `<p class="footnote" style="margin-top:0">金額は月あたりに換算しています（年払いは12で割った額）。停止中の支出は含みません。カードの行をタップすると内訳が開きます。</p>`;
 
   for (const a of sortedAccounts()) {
     const directs = costs.filter((x) => x.method === 'bankDebit' && x.accountId === a.id);
@@ -531,7 +531,7 @@ function renderSummary() {
 
 /* ---------- 月別の支出（グラフ） ---------- */
 
-// 固定費が「支払いが発生する月」に、いくら発生するか。
+// 支出が「支払いが発生する月」に、いくら発生するか。
 // 支払月が決まらないもの（未設定）は、月あたりに換算して毎月に入れる（spread: true）。
 function chargesInMonth(cost, idx) {
   if (!cost.active || !inPeriod(cost, idx)) return null;
@@ -728,7 +728,7 @@ function renderWallet() {
           <div class="main">
             <div class="name">${esc(c.name)}${sub ? ` <span class="meta">${esc(sub)}</span>` : ''}</div>
             <div class="meta${a ? '' : ' warn'}">↳ ${a ? esc(accountName(a)) : '引き落とし口座 未設定'}${Number(c.paymentDay) ? ` ・ ${dayLabel(c.paymentDay)}` : ''}</div>
-            <div class="meta">固定費 ${count}件</div>
+            <div class="meta">支出 ${count}件</div>
           </div>
         </button>
         ${loginLink(c, 'card')}
@@ -775,7 +775,7 @@ function renderSettings() {
     </button>`;
   }
   html += `<button class="row link" data-action="add-profile">＋ ユーザーを追加</button></div>`;
-  html += `<p class="footnote">ユーザーごとに、固定費・カード・口座・カテゴリーなどを別々に保存します。画面左上の名前をタップすると切り替えられます。<br>Googleアカウントと連携すると、変更するたびにそのアカウントのGoogleドライブ（アプリ専用の見えない場所）へ自動で保存します。</p>`;
+  html += `<p class="footnote">ユーザーごとに、支出・カード・口座・カテゴリーなどを別々に保存します。画面左上の名前をタップすると切り替えられます。<br>Googleアカウントと連携すると、変更するたびにそのアカウントのGoogleドライブ（アプリ専用の見えない場所）へ自動で保存します。</p>`;
 
   html += sectionTitle('カテゴリー');
   html += '<div class="group">';
@@ -790,7 +790,7 @@ function renderSettings() {
       </div>`;
   });
   html += `<button class="row link" data-action="add-category">＋ カテゴリーを追加</button></div>`;
-  html += `<p class="footnote">名前をタップすると編集・削除できます。カテゴリーを削除すると、その固定費は「未分類」になります。</p>`;
+  html += `<p class="footnote">名前をタップすると編集・削除できます。カテゴリーを削除すると、その支出は「未分類」になります。</p>`;
 
   html += sectionTitle('アプリ用ショートカット');
   html += '<div class="group">';
@@ -812,7 +812,7 @@ function renderSettings() {
     <input type="file" id="import-file" accept="application/json,.json" hidden>`;
 
   html += sectionTitle('このアプリについて');
-  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">2.0.1</div></div></div>`;
+  html += `<div class="group"><div class="row"><div class="main">バージョン</div><div class="right meta">2.0.2</div></div></div>`;
   return html;
 }
 
@@ -972,7 +972,7 @@ function noteField(value) {
   return `<div class="field stack"><label for="f-note">メモ</label><textarea id="f-note" name="note" rows="2">${esc(value)}</textarea></div>`;
 }
 
-/* 固定費 */
+/* 支出 */
 function openCostSheet(cost) {
   const c = cost || { name: '', amount: '', isRange: false, amountMax: '', cycle: 'monthly', paymentDay: 0, paymentMonth: 0, years: 5, nextYear: new Date().getFullYear(), method: 'bankDebit', categoryId: '', accountId: '', cardId: '', detail: '', note: '', active: true };
   const catOpts = [['', '未分類'], ...sortedCategories().map((x) => [x.id, `${x.icon} ${x.name}`])];
@@ -1028,9 +1028,9 @@ function openCostSheet(cost) {
     </div>`;
 
   const form = openSheet({
-    title: cost ? '固定費を編集' : '固定費を追加',
+    title: cost ? '支出を編集' : '支出を追加',
     body,
-    deleteLabel: 'この固定費を削除',
+    deleteLabel: 'この支出を削除',
     onDelete: cost
       ? () => {
           if (!confirm(`「${cost.name}」を削除しますか？`)) return false;
@@ -1154,7 +1154,7 @@ function openCardSheet(c) {
     ${loginUrlField(x)}
     ${sectionTitle('メモ')}
     <div class="group">${noteField(x.note)}</div>
-    ${paid.length ? sectionTitle('このカードで払っている固定費') + `<div class="group">${paid.map((y) => `<div class="row"><div class="main">${esc(y.name)}</div><div class="right amount">${costAmount(y)}</div></div>`).join('')}</div>` : ''}`;
+    ${paid.length ? sectionTitle('このカードで払っている支出') + `<div class="group">${paid.map((y) => `<div class="row"><div class="main">${esc(y.name)}</div><div class="right amount">${costAmount(y)}</div></div>`).join('')}</div>` : ''}`;
 
   const form = openSheet({
     title: c ? 'カードを編集' : 'カードを追加',
@@ -1162,7 +1162,7 @@ function openCardSheet(c) {
     deleteLabel: 'このカードを削除',
     onDelete: c
       ? () => {
-          if (!confirm(`「${c.name}」を削除しますか？\nこのカードで払っている固定費は「カード未設定」になります。`)) return false;
+          if (!confirm(`「${c.name}」を削除しますか？\nこのカードで払っている支出は「カード未設定」になります。`)) return false;
           db.cards = db.cards.filter((y) => y.id !== c.id);
           db.costs.forEach((y) => { if (y.cardId === c.id) y.cardId = ''; });
           save();
@@ -1267,7 +1267,7 @@ function openAccountSheet(a) {
     ${sectionTitle('メモ')}
     <div class="group">${noteField(x.note)}</div>
     ${cards.length ? sectionTitle('この口座から引き落とされるカード') + `<div class="group">${cards.map((c) => `<div class="row"><div class="main">${cardFaceHtml(c, 'mini')} ${esc(c.name)}</div><div class="right meta">${Number(c.paymentDay) ? dayLabel(c.paymentDay) : ''}</div></div>`).join('')}</div>` : ''}
-    ${directs.length ? sectionTitle('この口座から直接引き落とされる固定費') + `<div class="group">${directs.map((y) => `<div class="row"><div class="main">${esc(y.name)}</div><div class="right amount">${costAmount(y)}</div></div>`).join('')}</div>` : ''}`;
+    ${directs.length ? sectionTitle('この口座から直接引き落とされる支出') + `<div class="group">${directs.map((y) => `<div class="row"><div class="main">${esc(y.name)}</div><div class="right amount">${costAmount(y)}</div></div>`).join('')}</div>` : ''}`;
 
   const form = openSheet({
     title: a ? '口座を編集' : '口座を追加',
@@ -1275,7 +1275,7 @@ function openAccountSheet(a) {
     deleteLabel: 'この口座を削除',
     onDelete: a
       ? () => {
-          if (!confirm(`「${accountName(a)}」を削除しますか？\nこの口座を使っているカードや固定費は「口座未設定」になります。`)) return false;
+          if (!confirm(`「${accountName(a)}」を削除しますか？\nこの口座を使っているカードや支出は「口座未設定」になります。`)) return false;
           db.accounts = db.accounts.filter((y) => y.id !== a.id);
           db.cards.forEach((c) => { if (c.accountId === a.id) c.accountId = ''; });
           db.costs.forEach((y) => { if (y.accountId === a.id) y.accountId = ''; });
@@ -1358,7 +1358,7 @@ function openCategorySheet(cat) {
     deleteLabel: 'このカテゴリーを削除',
     onDelete: cat
       ? () => {
-          if (!confirm(`「${cat.name}」を削除しますか？\nこのカテゴリーの固定費は「未分類」になります。`)) return false;
+          if (!confirm(`「${cat.name}」を削除しますか？\nこのカテゴリーの支出は「未分類」になります。`)) return false;
           db.categories = db.categories.filter((x) => x.id !== cat.id);
           db.costs.forEach((x) => { if (x.categoryId === cat.id) x.categoryId = ''; });
           save();
@@ -1838,7 +1838,7 @@ async function syncNow({ force = false } = {}) {
 let conflictResolve = null;
 function chooseConflict(remote) {
   const fmt = (t) => (t ? new Date(t).toLocaleString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '不明');
-  const count = (d) => `固定費 ${d.costs.length}件・カード ${d.cards.length}枚・口座 ${d.accounts.length}件`;
+  const count = (d) => `支出 ${d.costs.length}件・カード ${d.cards.length}枚・口座 ${d.accounts.length}件`;
   return new Promise((resolve) => {
     conflictResolve = resolve;
     const form = openSheet({
@@ -1895,7 +1895,7 @@ function importData(file) {
       const parsed = JSON.parse(reader.result);
       if (!parsed || !Array.isArray(parsed.costs)) throw new Error('形式が違います');
       const n = normalize(parsed);
-      if (!confirm(`固定費 ${n.costs.length}件、カード ${n.cards.length}枚、口座 ${n.accounts.length}件を読み込みます。\n今のデータは置き換わります。よろしいですか？`)) return;
+      if (!confirm(`支出 ${n.costs.length}件、カード ${n.cards.length}枚、口座 ${n.accounts.length}件を読み込みます。\n今のデータは置き換わります。よろしいですか？`)) return;
       db = n;
       save();
       toast('読み込みました');
