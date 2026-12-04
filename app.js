@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.2.1';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -434,7 +434,7 @@ function costRow(cost, { showCategory = false, child = false } = {}) {
   else if (start !== null && start > nowIndex()) cycleParts.push(`${ymLabel(start)}から`);
   else if (end !== null) cycleParts.push(`${ymLabel(end)}まで`);
   return `
-    <button class="row${isCurrent(cost) ? '' : ' inactive'}${child ? ' child' : ''}" data-action="${cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${cost.feeOfCard || cost.id}">
+    <button class="row${isCurrent(cost) ? '' : ' inactive'}${child ? ' child' : ''}" data-action="${cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${cost.feeOfCard || cost.id}"${cost.feeOfCard ? ' data-from="fee"' : ''}>
       <div class="main">
         <div class="name">${markOf(cost)}${esc(cost.name)}</div>
         <div class="meta">${methodIcon(cost)} ${esc(paymentSummary(cost))}${showCategory && cat ? ` ・ ${esc(cat.name)}` : ''}</div>
@@ -820,7 +820,7 @@ function renderChart() {
     if (it.usedIn !== null) notes.push(`${ymMonth(it.usedIn)}月利用分`);
     if (it.spread) notes.push('支払月未設定（月割り）');
     html += `
-      <button class="row" data-action="${it.cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${it.cost.feeOfCard || it.cost.id}">
+      <button class="row" data-action="${it.cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${it.cost.feeOfCard || it.cost.id}"${it.cost.feeOfCard ? ' data-from="fee"' : ''}>
         <div class="main">
           <div class="name">${markOf(it.cost)}${esc(it.cost.name)}</div>
           <div class="meta${it.spread ? ' warn' : ''}">${methodIcon(it.cost)} ${notes.join(' ・ ')}</div>
@@ -1189,7 +1189,7 @@ function openCostSheet(cost) {
     deleteLabel: 'この支出を削除',
     onDelete: cost
       ? () => {
-          if (!confirm(`「${cost.name}」を削除しますか？`)) return false;
+          if (!confirm(`支出「${cost.name}」を削除しますか？`)) return false;
           db.costs = db.costs.filter((x) => x.id !== cost.id);
           save();
         }
@@ -1272,7 +1272,7 @@ function openCostSheet(cost) {
 }
 
 /* クレジットカード */
-function openCardSheet(c) {
+function openCardSheet(c, { fromFee = false } = {}) {
   const x = c || { name: '', brand: '', last4: '', closingDay: 0, paymentDay: 0, annualFee: '', feeMonth: 0, accountId: '', note: '', faceColor: 'teal', faceImage: '', loginUrl: '', appUrl: '', appShortcutId: '' };
   let faceImage = x.faceImage || '';
   const accOpts = [['', '未選択'], ...sortedAccounts().map((a) => [a.id, accountName(a)])];
@@ -1316,10 +1316,12 @@ function openCardSheet(c) {
   const form = openSheet({
     title: c ? 'カードを編集' : 'カードを追加',
     body,
-    deleteLabel: 'このカードを削除',
+    deleteLabel: fromFee ? 'カードごと削除（年会費だけではありません）' : 'このカードを削除',
     onDelete: c
       ? () => {
-          if (!confirm(`「${c.name}」を削除しますか？\nこのカードで払っている支出は「カード未設定」になります。`)) return false;
+          const msg = `カード「${c.name}」の登録を削除しますか？\nこのカードで払っている支出は消えずに「カード未設定」になります。`;
+          if (fromFee && !confirm(`これは年会費だけでなく、カード「${c.name}」自体の削除になります。\n年会費だけを支出から外したいときは、キャンセルして「年会費」を空欄にして保存してください。\n\nカードごと削除してよいですか？`)) return false;
+          if (!confirm(msg)) return false;
           db.cards = db.cards.filter((y) => y.id !== c.id);
           db.costs.forEach((y) => { if (y.cardId === c.id) y.cardId = ''; });
           save();
@@ -1433,7 +1435,7 @@ function openAccountSheet(a) {
     deleteLabel: 'この口座を削除',
     onDelete: a
       ? () => {
-          if (!confirm(`「${accountName(a)}」を削除しますか？\nこの口座を使っているカードや支出は「口座未設定」になります。`)) return false;
+          if (!confirm(`口座「${accountName(a)}」の登録を削除しますか？\nこの口座を使っているカードや支出は消えずに「口座未設定」になります。`)) return false;
           db.accounts = db.accounts.filter((y) => y.id !== a.id);
           db.cards.forEach((c) => { if (c.accountId === a.id) c.accountId = ''; });
           db.costs.forEach((y) => { if (y.accountId === a.id) y.accountId = ''; });
@@ -2616,7 +2618,7 @@ document.addEventListener('click', (e) => {
       break;
     case 'close-sheet': closeSheet(); break;
     case 'edit-cost': openCostSheet(byId(db.costs, id)); break;
-    case 'edit-card': openCardSheet(card(id)); break;
+    case 'edit-card': openCardSheet(card(id), { fromFee: el.dataset.from === 'fee' }); break;
     case 'login-choose': openLoginChooser(el.dataset.kind === 'card' ? card(id) : account(id)); break;
     case 'appstore-search': searchAppStore(el.closest('form')); break;
     case 'edit-account': openAccountSheet(account(id)); break;
