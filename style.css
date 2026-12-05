@@ -251,13 +251,14 @@ a.link-row .chev { color: var(--sub); font-size: 20px; }
 .sync-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--sub); margin-left: 2px; }
 .sync-dot.ok { background: #34c759; }
 .sync-dot.syncing { background: var(--sub); animation: sync-blink 1s infinite; }
-.sync-dot.needAuth, .sync-dot.error, .sync-dot.conflict { background: var(--warn); }
+.sync-dot.needAuth, .sync-dot.needKey, .sync-dot.error, .sync-dot.conflict { background: var(--warn); }
 @keyframes sync-blink { 50% { opacity: 0.3; } }
 .sync-banner {
   display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 10px 12px;
   border-radius: 12px; font-size: 14px; line-height: 1.5;
   background: color-mix(in srgb, var(--warn) 16%, var(--card));
 }
+.sync-banner.ok, .sync-banner.pending, .sync-banner.syncing { background: var(--card); }
 .sync-banner .main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .sync-banner .small-btn { flex: 0 0 auto; }
 

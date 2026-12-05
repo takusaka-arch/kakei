@@ -152,22 +152,35 @@ function normalize(d) {
 
 let db = loadData();
 
-// 端末に書き込むだけ（変更時刻は変えない）
-function writeLocal() {
-  localStorage.setItem(dataKey(profiles.current), JSON.stringify(db));
-}
-function persist() {
-  db.updatedAt = Date.now();
+// 編集画面が参照しているデータを残し、書き込みに失敗したら変更を戻す。
+function save(change) {
+  const previous = db;
+  const previousUpdatedAt = db.updatedAt;
+  const undo = Object.entries(previous).filter(([, value]) => Array.isArray(value))
+    .map(([key, rows]) => [key, rows.map((row) => [row, { ...row }])]);
+  change();
+  db.updatedAt = Math.max(Date.now(), previousUpdatedAt + 1);
   try {
-    writeLocal();
+    localStorage.setItem(dataKey(profiles.current), JSON.stringify(db));
   } catch (e) {
-    alert('保存できませんでした: ' + e.message);
+    db = previous;
+    for (const [key, rows] of undo) {
+      db[key] = rows.map(([row, values]) => {
+        for (const field of Object.keys(row)) {
+          if (!Object.hasOwn(values, field)) delete row[field];
+        }
+        return Object.assign(row, values);
+      });
+    }
+    db.updatedAt = previousUpdatedAt;
+    console.warn('local save:', e);
+    alert('この端末に保存できませんでした。時間をおいてもう一度お試しください。');
+    return false;
   }
   schedulePush();
-}
-function save() {
-  persist();
   render();
+  if (!currentProfile().google) toast('この端末に保存済み');
+  return true;
 }
 
 const byId = (list, id) => list.find((x) => x.id === id) || null;
@@ -1086,16 +1099,15 @@ function wireAppChoice(form, target) {
     // 名前をコピー（ショートカット名の欄に貼り付けるため）
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(name).catch(() => {});
     // 同じ名前があれば使い回し、なければ登録して選ぶ
-    let sc = db.shortcuts.find((y) => y.name === name);
-    if (!sc) {
-      sc = { id: uid(), name };
-      db.shortcuts.push(sc);
-      sel.insertBefore(new Option(name, sc.id), sel.querySelector(`option[value="${OTHER_APP}"]`));
-    }
+    const existing = db.shortcuts.find((y) => y.name === name);
+    const sc = existing || { id: uid(), name };
+    // ショートカットアプリを開く前に選択を保存する
+    if (!save(() => {
+      if (!existing) db.shortcuts.push(sc);
+      if (target) target.appShortcutId = sc.id;
+    })) return;
+    if (!existing) sel.insertBefore(new Option(name, sc.id), sel.querySelector(`option[value="${OTHER_APP}"]`));
     sel.value = sc.id;
-    // 既存のカード・口座は、ショートカットアプリに行っている間に画面が閉じても選択が残るよう、すぐ保存する
-    if (target) target.appShortcutId = sc.id;
-    persist();
     update();
     openUrl('shortcuts://create-shortcut');
   });
@@ -1191,8 +1203,9 @@ function openCostSheet(cost) {
     onDelete: cost
       ? () => {
           if (!confirm(`支出「${cost.name}」を削除しますか？`)) return false;
-          db.costs = db.costs.filter((x) => x.id !== cost.id);
-          save();
+          return save(() => {
+            db.costs = db.costs.filter((x) => x.id !== cost.id);
+          });
         }
       : null,
     onSubmit: (d) => {
@@ -1208,29 +1221,30 @@ function openCostSheet(cost) {
         alert('最大の金額は、最小の金額以上にしてください');
         return false;
       }
-      const target = cost || { id: uid(), createdAt: Date.now() };
-      Object.assign(target, {
-        name,
-        amount: Math.max(0, Math.round(Number(d.amount) || 0)),
-        isRange: d.isRange,
-        amountMax: d.isRange ? Math.max(0, Math.round(Number(d.amountMax) || 0)) : 0,
-        cycle: d.cycle,
-        paymentDay: Number(d.paymentDay) || 0,
-        paymentMonth: d.cycle === 'monthly' ? 0 : Number(d.paymentMonth) || 0,
-        years: d.cycle === 'multiyear' ? Number(d.years) || 5 : 0,
-        nextYear: d.cycle === 'multiyear' ? Number(d.nextYear) || 0 : 0,
-        method: d.method,
-        categoryId: d.categoryId || '',
-        accountId: d.method === 'bankDebit' ? d.accountId : '',
-        cardId: d.method === 'creditCard' ? d.cardId : '',
-        detail: d.method === 'bankTransfer' || d.method === 'other' ? d.detail : '',
-        note: d.note,
-        active: d.active,
-        startYM: startIdx === null ? '' : d.startYM,
-        endYM: endIdx === null ? '' : d.endYM,
+      return save(() => {
+        const target = cost || { id: uid(), createdAt: Date.now() };
+        Object.assign(target, {
+          name,
+          amount: Math.max(0, Math.round(Number(d.amount) || 0)),
+          isRange: d.isRange,
+          amountMax: d.isRange ? Math.max(0, Math.round(Number(d.amountMax) || 0)) : 0,
+          cycle: d.cycle,
+          paymentDay: Number(d.paymentDay) || 0,
+          paymentMonth: d.cycle === 'monthly' ? 0 : Number(d.paymentMonth) || 0,
+          years: d.cycle === 'multiyear' ? Number(d.years) || 5 : 0,
+          nextYear: d.cycle === 'multiyear' ? Number(d.nextYear) || 0 : 0,
+          method: d.method,
+          categoryId: d.categoryId || '',
+          accountId: d.method === 'bankDebit' ? d.accountId : '',
+          cardId: d.method === 'creditCard' ? d.cardId : '',
+          detail: d.method === 'bankTransfer' || d.method === 'other' ? d.detail : '',
+          note: d.note,
+          active: d.active,
+          startYM: startIdx === null ? '' : d.startYM,
+          endYM: endIdx === null ? '' : d.endYM,
+        });
+        if (!cost) db.costs.push(target);
       });
-      if (!cost) db.costs.push(target);
-      save();
     },
   });
 
@@ -1323,9 +1337,10 @@ function openCardSheet(c, { fromFee = false } = {}) {
           const msg = `カード「${c.name}」の登録を削除しますか？\nこのカードで払っている支出は消えずに「カード未設定」になります。`;
           if (fromFee && !confirm(`これは年会費だけでなく、カード「${c.name}」自体の削除になります。\n年会費だけを支出から外したいときは、キャンセルして「年会費」を空欄にして保存してください。\n\nカードごと削除してよいですか？`)) return false;
           if (!confirm(msg)) return false;
-          db.cards = db.cards.filter((y) => y.id !== c.id);
-          db.costs.forEach((y) => { if (y.cardId === c.id) y.cardId = ''; });
-          save();
+          return save(() => {
+            db.cards = db.cards.filter((y) => y.id !== c.id);
+            db.costs.forEach((y) => { if (y.cardId === c.id) y.cardId = ''; });
+          });
         }
       : null,
     onSubmit: (d) => {
@@ -1335,25 +1350,26 @@ function openCardSheet(c, { fromFee = false } = {}) {
       if (loginUrl === null) return false;
       const app = readAppChoice(d);
       if (app === null) return false;
-      const target = c || { id: uid(), createdAt: Date.now() };
-      Object.assign(target, {
-        name,
-        brand: d.brand.trim(),
-        last4: d.last4.replace(/\D/g, '').slice(0, 4),
-        accountId: d.accountId,
-        closingDay: Number(d.closingDay) || 0,
-        annualFee: Math.max(0, Math.round(Number(d.annualFee) || 0)),
-        feeMonth: Number(d.feeMonth) || 0,
-        payCycle: Number(d.payCycle) === 2 ? 2 : 1,
-        paymentDay: Number(d.paymentDay) || 0,
-        faceColor: CARD_FACES[d.faceColor] ? d.faceColor : 'teal',
-        faceImage,
-        loginUrl,
-        ...app,
-        note: d.note,
+      return save(() => {
+        const target = c || { id: uid(), createdAt: Date.now() };
+        Object.assign(target, {
+          name,
+          brand: d.brand.trim(),
+          last4: d.last4.replace(/\D/g, '').slice(0, 4),
+          accountId: d.accountId,
+          closingDay: Number(d.closingDay) || 0,
+          annualFee: Math.max(0, Math.round(Number(d.annualFee) || 0)),
+          feeMonth: Number(d.feeMonth) || 0,
+          payCycle: Number(d.payCycle) === 2 ? 2 : 1,
+          paymentDay: Number(d.paymentDay) || 0,
+          faceColor: CARD_FACES[d.faceColor] ? d.faceColor : 'teal',
+          faceImage,
+          loginUrl,
+          ...app,
+          note: d.note,
+        });
+        if (!c) db.cards.push(target);
       });
-      if (!c) db.cards.push(target);
-      save();
     },
   });
 
@@ -1437,10 +1453,11 @@ function openAccountSheet(a) {
     onDelete: a
       ? () => {
           if (!confirm(`口座「${accountName(a)}」の登録を削除しますか？\nこの口座を使っているカードや支出は消えずに「口座未設定」になります。`)) return false;
-          db.accounts = db.accounts.filter((y) => y.id !== a.id);
-          db.cards.forEach((c) => { if (c.accountId === a.id) c.accountId = ''; });
-          db.costs.forEach((y) => { if (y.accountId === a.id) y.accountId = ''; });
-          save();
+          return save(() => {
+            db.accounts = db.accounts.filter((y) => y.id !== a.id);
+            db.cards.forEach((c) => { if (c.accountId === a.id) c.accountId = ''; });
+            db.costs.forEach((y) => { if (y.accountId === a.id) y.accountId = ''; });
+          });
         }
       : null,
     onSubmit: (d) => {
@@ -1450,10 +1467,11 @@ function openAccountSheet(a) {
       if (loginUrl === null) return false;
       const app = readAppChoice(d);
       if (app === null) return false;
-      const target = a || { id: uid(), createdAt: Date.now() };
-      Object.assign(target, { bankName, branchName: d.branchName.trim(), type: d.type, loginUrl, ...app, note: d.note });
-      if (!a) db.accounts.push(target);
-      save();
+      return save(() => {
+        const target = a || { id: uid(), createdAt: Date.now() };
+        Object.assign(target, { bankName, branchName: d.branchName.trim(), type: d.type, loginUrl, ...app, note: d.note });
+        if (!a) db.accounts.push(target);
+      });
     },
   });
   wireAppChoice(form, a);
@@ -1476,18 +1494,20 @@ function openShortcutSheet(sc) {
       ? () => {
           if (!confirm(`「${sc.name}」を一覧から削除しますか？
 （「ショートカット」アプリのショートカットは消えません）`)) return false;
-          db.shortcuts = db.shortcuts.filter((y) => y.id !== sc.id);
-          [...db.cards, ...db.accounts].forEach((x) => { if (x.appShortcutId === sc.id) x.appShortcutId = ''; });
-          save();
+          return save(() => {
+            db.shortcuts = db.shortcuts.filter((y) => y.id !== sc.id);
+            [...db.cards, ...db.accounts].forEach((x) => { if (x.appShortcutId === sc.id) x.appShortcutId = ''; });
+          });
         }
       : null,
     onSubmit: (d) => {
       const name = d.name.trim();
       if (!name) { alert('ショートカットの名前を入力してください'); return false; }
       if (db.shortcuts.some((y) => y.name === name && y !== sc)) { alert('同じ名前がすでに登録されています'); return false; }
-      if (sc) sc.name = name;
-      else db.shortcuts.push({ id: uid(), name });
-      save();
+      return save(() => {
+        if (sc) sc.name = name;
+        else db.shortcuts.push({ id: uid(), name });
+      });
     },
   });
   form.querySelector('[data-action="test-shortcut"]').addEventListener('click', (e) => {
@@ -1520,21 +1540,23 @@ function openCategorySheet(cat) {
     onDelete: cat
       ? () => {
           if (!confirm(`「${cat.name}」を削除しますか？\nこのカテゴリーの支出は「未分類」になります。`)) return false;
-          db.categories = db.categories.filter((x) => x.id !== cat.id);
-          db.costs.forEach((x) => { if (x.categoryId === cat.id) x.categoryId = ''; });
-          save();
+          return save(() => {
+            db.categories = db.categories.filter((x) => x.id !== cat.id);
+            db.costs.forEach((x) => { if (x.categoryId === cat.id) x.categoryId = ''; });
+          });
         }
       : null,
     onSubmit: (d) => {
       const name = d.name.trim();
       if (!name) { alert('カテゴリー名を入力してください'); return false; }
-      if (cat) {
-        Object.assign(cat, { name, icon });
-      } else {
-        const order = Math.max(-1, ...db.categories.map((x) => x.order)) + 1;
-        db.categories.push({ id: uid(), name, icon, order });
-      }
-      save();
+      return save(() => {
+        if (cat) {
+          Object.assign(cat, { name, icon });
+        } else {
+          const order = Math.max(-1, ...db.categories.map((x) => x.order)) + 1;
+          db.categories.push({ id: uid(), name, icon, order });
+        }
+      });
     },
   });
   form.querySelector('.emoji-grid').addEventListener('click', (e) => {
@@ -1551,8 +1573,7 @@ function moveCategory(id, dir) {
   const j = i + dir;
   if (i < 0 || j < 0 || j >= cats.length) return;
   [cats[i], cats[j]] = [cats[j], cats[i]];
-  cats.forEach((c, k) => (c.order = k));
-  save();
+  save(() => cats.forEach((c, k) => (c.order = k)));
 }
 
 function openAddMenu() {
@@ -1571,9 +1592,9 @@ function openAddMenu() {
 /* ---------- ユーザーの切り替え ---------- */
 
 // 同期の状態が一番気になるもの（まとめて表示のときの丸印に使う）
-const SYNC_RANK = ['conflict', 'needAuth', 'error', 'offline', 'syncing', 'ok', 'idle'];
+const SYNC_RANK = ['conflict', 'needAuth', 'needKey', 'error', 'offline', 'pending', 'syncing', 'ok'];
 function worstSyncStatus(pids) {
-  const list = pids.filter((pid) => profile(pid) && profile(pid).google).map((pid) => syncStateOf(pid).status);
+  const list = pids.filter((pid) => profile(pid) && profile(pid).google).map((pid) => driveSyncInfo(pid).status);
   if (!list.length) return null;
   return list.sort((a, b) => SYNC_RANK.indexOf(a) - SYNC_RANK.indexOf(b))[0];
 }
@@ -1587,7 +1608,7 @@ function renderProfileButton() {
     return;
   }
   const p = currentProfile();
-  const dot = p.google ? `<span class="sync-dot ${syncStateOf(p.id).status}"></span>` : '';
+  const dot = p.google ? `<span class="sync-dot ${driveSyncInfo(p.id).status}"></span>` : '';
   btn.innerHTML = `${userMark(p.id)}${esc(p.name)} ▾${dot}`;
 }
 
@@ -2138,10 +2159,14 @@ async function runTransfer({ toPid, mode, sel, choices }) {
     const destIsOpen = profiles.current === toPid;
     if (destIsOpen) { dest = db; drive = null; driveNote = ''; }
 
-    const count = applyTransfer(dest, src, sel, choices);
-    dest.updatedAt = Date.now();
-    if (destIsOpen) save();
-    else localStorage.setItem(dataKey(toPid), JSON.stringify(dest));
+    let count;
+    if (destIsOpen) {
+      if (!save(() => { count = applyTransfer(dest, src, sel, choices); })) return;
+    } else {
+      count = applyTransfer(dest, src, sel, choices);
+      dest.updatedAt = Math.max(Date.now(), dest.updatedAt + 1);
+      localStorage.setItem(dataKey(toPid), JSON.stringify(dest));
+    }
 
     if (drive) {
       try {
@@ -2155,12 +2180,14 @@ async function runTransfer({ toPid, mode, sel, choices }) {
 
     if (mode === 'move') {
       if (profiles.current === srcPid) {
-        removeTransferred(db, sel);
-        save();
+        if (!save(() => removeTransferred(db, sel))) {
+          alert('送り先には保存されました。元のデータもこの端末に残っています。');
+          return;
+        }
       } else {
         const d = peekData(srcPid);
         removeTransferred(d, sel);
-        d.updatedAt = Date.now();
+        d.updatedAt = Math.max(Date.now(), d.updatedAt + 1);
         localStorage.setItem(dataKey(srcPid), JSON.stringify(d));
       }
     }
@@ -2208,62 +2235,58 @@ function syncAll() {
 function setSync(pid, status, message = '') {
   syncStates[pid] = { status, message };
   if (!syncTargets().includes(pid)) return;
-  renderProfileButton();
   if (sheetEl.hidden && currentTab === 'settings') render();
   else {
+    renderProfileButton();
     const banner = document.querySelector('.sync-banners');
     if (banner) banner.outerHTML = syncBanner();
-    else if (sheetEl.hidden && ['needAuth', 'needKey', 'error', 'conflict'].includes(status)) render();
+  }
+}
+
+function driveSyncInfo(pid) {
+  const meta = syncMeta(pid);
+  const dirty = dataOf(pid).updatedAt !== meta.syncedAt;
+  const state = syncStateOf(pid);
+  const time = meta.lastSync
+    ? new Date(meta.lastSync).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : '';
+  let status = state.status;
+  if (!navigator.onLine) status = 'offline';
+  else if (!tokenFor(pid)) status = 'needAuth';
+  switch (status) {
+    case 'offline':
+      if (!navigator.onLine) return { status, text: 'オフライン · オンラインになったら同期' };
+      return { status: 'pending', text: '同期待ち' };
+    case 'needAuth': return { status, text: '再接続が必要です', action: 'google-connect', label: '再接続' };
+    case 'needKey': return { status, text: '同期には暗号化の鍵が必要です', action: 'enc-restore', label: '鍵を入れる' };
+    case 'error': return { status, text: '同期に失敗しました', detail: state.message, action: 'sync-now', label: '再試行' };
+    case 'conflict': return { status, text: 'この端末とDriveの両方で変更されています', action: 'sync-now', label: '選ぶ' };
+    default:
+      if (dirty) return { status: 'pending', text: '同期待ち' };
+      if (status === 'syncing') return { status, text: '同期中…' };
+      return { status: time ? 'ok' : 'pending', text: time ? `同期済み · 最終同期 ${time}` : '同期待ち' };
   }
 }
 
 function syncStatusText(pid = profiles.current) {
-  const m = syncMeta(pid);
-  const at = m.lastSync ? new Date(m.lastSync).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-  switch (syncStateOf(pid).status) {
-    case 'syncing': return '同期中…';
-    case 'needAuth': return '再接続が必要です';
-    case 'needKey': return '鍵が必要です';
-    case 'offline': return 'オフライン';
-    case 'error': return '同期できませんでした';
-    case 'conflict': return 'どちらのデータを使うか選んでください';
-    default: return at ? `${at} に同期` : '';
-  }
+  return driveSyncInfo(pid).text;
 }
 
 function syncBanner() {
-  const combined = isCombined();
-  const parts = [];
-  for (const pid of syncTargets()) {
+  const parts = syncTargets().flatMap((pid) => {
     const p = profile(pid);
-    if (!p || !p.google) continue;
-    const st = syncStateOf(pid);
-    const who = combined ? `${userMark(pid)}<b>${esc(p.name)}</b>：` : '';
-    const dirty = dataOf(pid).updatedAt !== syncMeta(pid).syncedAt;
-    let text = '';
-    let btn = '';
-    if (st.status === 'needAuth') {
-      text = dirty
-        ? `変更がまだGoogleドライブ（${esc(p.google.email)}）に保存されていません。`
-        : combined
-          ? `Googleのログインが切れているため、このiPhoneに残っているデータで表示しています。最新を読み込むには再接続してください。`
-          : `Googleドライブ（${esc(p.google.email)}）の最新データを読み込むには、再接続してください。`;
-      btn = `<button class="small-btn" data-action="google-connect" data-id="${p.id}">再接続</button>`;
-    } else if (st.status === 'needKey') {
-      text = `Googleドライブのデータは暗号化されています。このiPhoneに鍵を入れると同期できます。`;
-      btn = `<button class="small-btn" data-action="enc-restore" data-id="${p.id}">鍵を入れる</button>`;
-    } else if (st.status === 'error') {
-      text = `Googleドライブと同期できませんでした。${esc(st.message)}`;
-      btn = `<button class="small-btn" data-action="sync-now" data-id="${p.id}">もう一度</button>`;
-    } else if (st.status === 'conflict') {
-      text = 'このiPhoneとGoogleドライブの両方でデータが変わっています。';
-      btn = `<button class="small-btn" data-action="sync-now" data-id="${p.id}">選ぶ</button>`;
-    } else {
-      continue;
-    }
-    parts.push(`<div class="sync-banner"><div class="main">${who}${text}</div>${btn}</div>`);
-  }
-  return parts.length ? `<div class="sync-banners">${parts.join('')}</div>` : '';
+    if (!p || !p.google) return [];
+    const info = driveSyncInfo(pid);
+    const who = isCombined() ? `${userMark(pid)}<b>${esc(p.name)}</b> · ` : '';
+    const button = info.action
+      ? `<button class="small-btn" data-action="${info.action}" data-id="${esc(pid)}">${info.label}</button>`
+      : '';
+    return [`<div class="sync-banner ${info.status}">
+      <div class="main">${who}この端末に保存済み<div>Drive · ${esc(info.text)}</div>
+      ${info.detail ? `<div class="meta">${esc(info.detail)}</div>` : ''}</div>${button}
+    </div>`];
+  });
+  return `<div class="sync-banners" aria-live="polite">${parts.join('')}</div>`;
 }
 
 function startGoogleAuth(pid) {
@@ -2447,12 +2470,8 @@ async function flushSync() {
 
 // そのユーザーのデータを置き換える（今開いているユーザーなら db も）
 function storeData(pid, d) {
-  if (pid === profiles.current) {
-    db = d;
-    writeLocal();
-  } else {
-    localStorage.setItem(dataKey(pid), JSON.stringify(d));
-  }
+  localStorage.setItem(dataKey(pid), JSON.stringify(d));
+  if (pid === profiles.current) db = d;
 }
 
 // Googleドライブと比べて、新しいほうに合わせる（pid のユーザーについて）
@@ -2592,9 +2611,7 @@ function importData(file) {
       if (!parsed || !Array.isArray(parsed.costs)) throw new Error('形式が違います');
       const n = normalize(parsed);
       if (!confirm(`支出 ${n.costs.length}件、カード ${n.cards.length}枚、口座 ${n.accounts.length}件を読み込みます。\n今のデータは置き換わります。よろしいですか？`)) return;
-      db = n;
-      save();
-      toast('読み込みました');
+      if (save(() => { db = n; })) toast('読み込みました');
     } catch (e) {
       alert('読み込めませんでした: ' + e.message);
     }
@@ -2710,6 +2727,11 @@ document.addEventListener('visibilitychange', () => {
   else if (pushTimer) flushSync(); // 裏に回る前に未保存の変更を送る
 });
 window.addEventListener('online', () => syncAll());
+window.addEventListener('offline', () => {
+  for (const pid of syncTargets()) {
+    if (profile(pid)?.google) setSync(pid, 'offline');
+  }
+});
 
 // 新しい版が公開されたら、開いたときにすぐ切り替える
 let reloadPending = false;
