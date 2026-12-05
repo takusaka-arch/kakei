@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.3.1';
+const APP_VERSION = '2.4.0';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -25,6 +25,7 @@ const CYCLES = {
   semiannual: { label: '半年ごと', months: 6 },
   yearly: { label: '毎年', months: 12 },
   multiyear: { label: '数年ごと', months: 12 }, // 実際の月数は years × 12
+  irregular: { label: '不定期', months: 0 }, // 月あたり・年間の合計とグラフには含めない
 };
 
 const ACCOUNT_TYPES = { ordinary: '普通', checking: '当座', savings: '貯蓄' };
@@ -246,8 +247,9 @@ const amountRange = (cost) => ({ lo: minAmount(cost), hi: maxAmount(cost) });
 const scale = (r, k) => ({ lo: r.lo * k, hi: r.hi * k });
 const addRange = (a, b) => ({ lo: a.lo + b.lo, hi: a.hi + b.hi });
 const ZERO = { lo: 0, hi: 0 };
-const monthly = (cost) => scale(amountRange(cost), 1 / months(cost));
-const yearly = (cost) => scale(amountRange(cost), 12 / months(cost));
+const isIrregular = (cost) => cost.cycle === 'irregular';
+const monthly = (cost) => (isIrregular(cost) ? ZERO : scale(amountRange(cost), 1 / months(cost)));
+const yearly = (cost) => (isIrregular(cost) ? ZERO : scale(amountRange(cost), 12 / months(cost)));
 const sumMonthly = (list) => list.reduce((s, c) => addRange(s, monthly(c)), ZERO);
 const sumYearly = (list) => list.reduce((s, c) => addRange(s, yearly(c)), ZERO);
 
@@ -538,6 +540,7 @@ function renderCosts() {
     return `<div class="empty"><div class="big">📋</div>支出がありません。<br>右上の＋から、電気代や携帯代などを登録しましょう。</div>`;
   }
   const active = costs.filter(isCurrent).concat(fees);
+  const irregular = active.filter(isIrregular);
   const combined = isCombined();
   let byUser = '';
   if (combined) {
@@ -554,8 +557,9 @@ function renderCosts() {
       <div class="row total"><div class="main">${combined ? '全員の月あたり' : '月あたり'}</div><div class="right amount">${yenRange(sumMonthly(active))}</div></div>
       <div class="row"><div class="main">年間</div><div class="right amount">${yenRange(sumYearly(active))}</div></div>
       ${byUser}
+      ${irregular.length ? `<div class="row"><div class="main">不定期（合計外）<div class="meta">${irregular.length}件・1回あたりの合計</div></div><div class="right amount">${yenRange(irregular.reduce((s, c) => addRange(s, amountRange(c)), ZERO))}</div></div>` : ''}
     </div>
-    <p class="footnote">今月の時点で支払っているものの合計です（停止中・開始前・終了済みは含みません）。毎月以外の支払いは月あたりに換算しています。${combined ? '<br>まとめて表示しています。行をタップすると、その人のデータとして編集できます。' : ''}</p>`;
+    <p class="footnote">今月の時点で支払っているものの合計です（停止中・開始前・終了済みは含みません）。毎月以外の支払いは月あたりに換算しています。不定期の支出は合計に含めていません。${combined ? '<br>まとめて表示しています。行をタップすると、その人のデータとして編集できます。' : ''}</p>`;
 
   // 同じ名前のカテゴリーは1つにまとめる（まとめて表示のとき、ユーザーごとのカテゴリーを合わせるため）
   const groups = [];
@@ -643,7 +647,7 @@ function renderSummary() {
 // 支出が「支払いが発生する月」に、いくら発生するか。
 // 支払月が決まらないもの（未設定）は、月あたりに換算して毎月に入れる（spread: true）。
 function chargesInMonth(cost, idx) {
-  if (!cost.active || !inPeriod(cost, idx)) return null;
+  if (!cost.active || !inPeriod(cost, idx) || isIrregular(cost)) return null;
   const r = amountRange(cost);
   const m = ymMonth(idx);
   const pm = Number(cost.paymentMonth) || 0;
@@ -1165,7 +1169,7 @@ function openCostSheet(cost) {
         ${selectField('支払月', 'paymentMonth', options([[0, '未設定'], ...Array.from({ length: 12 }, (_, i) => [i + 1, `${i + 1}月`])], c.paymentMonth || 0))}
         <div class="field meta" id="month-hint"></div>
       </div>
-      ${selectField('支払日', 'paymentDay', dayOptions(c.paymentDay))}
+      <div id="day-row">${selectField('支払日', 'paymentDay', dayOptions(c.paymentDay))}</div>
     </div>
     ${sectionTitle('支払い方法')}
     <div class="group">
@@ -1229,8 +1233,8 @@ function openCostSheet(cost) {
           isRange: d.isRange,
           amountMax: d.isRange ? Math.max(0, Math.round(Number(d.amountMax) || 0)) : 0,
           cycle: d.cycle,
-          paymentDay: Number(d.paymentDay) || 0,
-          paymentMonth: d.cycle === 'monthly' ? 0 : Number(d.paymentMonth) || 0,
+          paymentDay: d.cycle === 'irregular' ? 0 : Number(d.paymentDay) || 0,
+          paymentMonth: d.cycle === 'monthly' || d.cycle === 'irregular' ? 0 : Number(d.paymentMonth) || 0,
           years: d.cycle === 'multiyear' ? Number(d.years) || 5 : 0,
           nextYear: d.cycle === 'multiyear' ? Number(d.nextYear) || 0 : 0,
           method: d.method,
@@ -1271,7 +1275,8 @@ function openCostSheet(cost) {
     const cycle = form.elements.cycle.value;
     form.querySelector('#years-row').hidden = cycle !== 'multiyear';
     form.querySelector('#nextyear-row').hidden = cycle !== 'multiyear';
-    form.querySelector('#month-row').hidden = cycle === 'monthly';
+    form.querySelector('#month-row').hidden = cycle === 'monthly' || cycle === 'irregular';
+    form.querySelector('#day-row').hidden = cycle === 'irregular';
     const list = paymentMonths(cycle, Number(form.elements.paymentMonth.value));
     const hint = form.querySelector('#month-hint');
     const multi = ['bimonthly', 'quarterly', 'semiannual'].includes(cycle);
