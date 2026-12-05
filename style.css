@@ -283,6 +283,9 @@ label.row.pick input[type=checkbox] { flex: 0 0 auto; width: 22px; height: 22px;
 
 /* 暗号化 */
 .row.link.strong { font-weight: 600; }
+.row[hidden], .enc-step [hidden] { display: none !important; }
+.enc-msg { margin: 16px 4px 0; padding: 12px 14px; border-radius: 12px; background: rgba(229,72,77,.12); color: var(--danger); font-size: 15px; line-height: 1.5; }
+.enc-next { margin: 16px 4px 0; padding: 14px; border-radius: 12px; background: rgba(30,158,149,.12); font-size: 16px; line-height: 1.6; }
 .enc-code {
   margin: 12px 4px 4px; padding: 14px 12px; border-radius: 12px; background: rgba(127,127,127,.14);
   font: 600 20px/1.5 ui-monospace, Menlo, monospace; letter-spacing: 1px; text-align: center; word-break: break-all;
