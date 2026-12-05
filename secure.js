@@ -332,8 +332,8 @@ function stepSheet({ title, html, buttons }) {
     const form = openSheet({
       title,
       submitLabel: '',
-      body: `<div class="enc-step">${html}</div>
-        <p class="footnote warn-text enc-msg" hidden></p>
+      body: `<p class="enc-msg" hidden></p>
+        <div class="enc-step">${html}</div>
         <div class="group" style="margin-top:16px">${buttons
           .map((b, i) => `<button type="button" class="row link${b.primary ? ' strong' : ''}" data-step="${i}">${b.label}</button>`)
           .join('')}</div>`,
@@ -355,8 +355,9 @@ function stepSheet({ title, html, buttons }) {
         } catch (e) {
           console.warn('enc:', e);
           if (form.isConnected) {
-            msg.textContent = friendlyError(e);
+            msg.textContent = '⚠️ ' + friendlyError(e);
             msg.hidden = false;
+            msg.scrollIntoView({ block: 'nearest' });
           } else {
             finish(undefined);
             alert(friendlyError(e));
@@ -522,9 +523,8 @@ async function passkeyStep(pid, raw, allowSkip) {
         if (c.out) return passkeyWrap(c.id, c.out, raw);
         // 作るときに結果が返らない場合は、もう1回Face IDで確かめる
         created = c;
-        form.querySelector('[data-step="0"]').hidden = true;
-        form.querySelector('[data-step="1"]').hidden = false;
-        form.querySelector('.enc-step').innerHTML += '<p class="footnote">パスキーを登録しました。続けて「Face IDで確認」を押してください。</p>';
+        form.querySelectorAll('[data-step]').forEach((b) => (b.hidden = b.dataset.step !== '1'));
+        form.querySelector('.enc-step').innerHTML = `<div class="enc-next">✅ パスキーを登録しました。<br>あと1回だけ、下の<b>「Face IDで確認」</b>を押してFace IDを使ってください。終わると復旧コードの画面に進みます。</div>`;
         return KEEP_OPEN;
       },
     },
