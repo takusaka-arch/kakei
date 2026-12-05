@@ -297,3 +297,12 @@ label.row.pick input[type=checkbox] { flex: 0 0 auto; width: 22px; height: 22px;
 .qr-box svg { display: block; width: 100%; height: auto; }
 .qr-video { margin: 12px auto; width: 100%; max-width: 360px; aspect-ratio: 1; overflow: hidden; border-radius: 16px; background: #000; }
 .qr-video video { width: 100%; height: 100%; object-fit: cover; }
+
+/* グラフの表示期間 */
+.chart { touch-action: pan-y; -webkit-user-select: none; user-select: none; }
+.chart .sel-band { fill: var(--bar-now); fill-opacity: 0.15; stroke: var(--bar-now); stroke-width: 1; stroke-dasharray: 3 2; pointer-events: none; }
+.period-card { padding: 10px 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px; }
+.period-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.period-row select { flex: 1; min-width: 0; font-size: 16px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card, transparent); color: var(--text); }
+.period-row .small-btn { flex: 1; padding: 8px 10px; }
+.small-btn.primary { background: var(--accent, var(--bar-now)); color: #fff; border-color: transparent; }
