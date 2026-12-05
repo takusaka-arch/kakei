@@ -25,7 +25,7 @@ const CYCLES = {
   semiannual: { label: '半年ごと', months: 6 },
   yearly: { label: '毎年', months: 12 },
   multiyear: { label: '数年ごと', months: 12 }, // 実際の月数は years × 12
-  irregular: { label: '不定期', months: 0 }, // 月あたり・年間の合計とグラフには含めない
+  irregular: { label: '不定期', months: 0 }, // 既定は合計・グラフに含めない。積み立て（irregularMode='reserve'）なら毎月 reserveAmount を入れる
 };
 
 const ACCOUNT_TYPES = { ordinary: '普通', checking: '当座', savings: '貯蓄' };
@@ -248,8 +248,18 @@ const scale = (r, k) => ({ lo: r.lo * k, hi: r.hi * k });
 const addRange = (a, b) => ({ lo: a.lo + b.lo, hi: a.hi + b.hi });
 const ZERO = { lo: 0, hi: 0 };
 const isIrregular = (cost) => cost.cycle === 'irregular';
-const monthly = (cost) => (isIrregular(cost) ? ZERO : scale(amountRange(cost), 1 / months(cost)));
-const yearly = (cost) => (isIrregular(cost) ? ZERO : scale(amountRange(cost), 12 / months(cost)));
+// 不定期のうち「毎月積み立て」として合計に入れるもの
+const isReserve = (cost) => isIrregular(cost) && cost.irregularMode === 'reserve';
+// 不定期のうち合計に入れないもの
+const isExcluded = (cost) => isIrregular(cost) && !isReserve(cost);
+const reserveRange = (cost) => {
+  const v = Math.max(0, Number(cost.reserveAmount) || 0);
+  return { lo: v, hi: v };
+};
+const monthly = (cost) =>
+  isReserve(cost) ? reserveRange(cost) : isIrregular(cost) ? ZERO : scale(amountRange(cost), 1 / months(cost));
+const yearly = (cost) =>
+  isReserve(cost) ? scale(reserveRange(cost), 12) : isIrregular(cost) ? ZERO : scale(amountRange(cost), 12 / months(cost));
 const sumMonthly = (list) => list.reduce((s, c) => addRange(s, monthly(c)), ZERO);
 const sumYearly = (list) => list.reduce((s, c) => addRange(s, yearly(c)), ZERO);
 
@@ -442,6 +452,8 @@ function costRow(cost, { showCategory = false, child = false } = {}) {
   const cat = category(cost.categoryId);
   const schedule = scheduleText(cost);
   const cycleParts = [schedule ? `${cycleLabel(cost)} ${schedule}` : cycleLabel(cost)];
+  if (isReserve(cost)) cycleParts[0] += `（毎月${yen(reserveRange(cost).lo)}積立）`;
+  else if (isIrregular(cost)) cycleParts[0] += '（合計外）';
   if (!cost.active) cycleParts.push('停止中');
   const start = parseYM(cost.startYM);
   const end = parseYM(cost.endYM);
@@ -540,7 +552,7 @@ function renderCosts() {
     return `<div class="empty"><div class="big">📋</div>支出がありません。<br>右上の＋から、電気代や携帯代などを登録しましょう。</div>`;
   }
   const active = costs.filter(isCurrent).concat(fees);
-  const irregular = active.filter(isIrregular);
+  const irregular = active.filter(isExcluded);
   const combined = isCombined();
   let byUser = '';
   if (combined) {
@@ -559,7 +571,7 @@ function renderCosts() {
       ${byUser}
       ${irregular.length ? `<div class="row"><div class="main">不定期（合計外）<div class="meta">${irregular.length}件・1回あたりの合計</div></div><div class="right amount">${yenRange(irregular.reduce((s, c) => addRange(s, amountRange(c)), ZERO))}</div></div>` : ''}
     </div>
-    <p class="footnote">今月の時点で支払っているものの合計です（停止中・開始前・終了済みは含みません）。毎月以外の支払いは月あたりに換算しています。不定期の支出は合計に含めていません。${combined ? '<br>まとめて表示しています。行をタップすると、その人のデータとして編集できます。' : ''}</p>`;
+    <p class="footnote">今月の時点で支払っているものの合計です（停止中・開始前・終了済みは含みません）。毎月以外の支払いは月あたりに換算しています。不定期の支出は、毎月積み立てにしたものだけ積立額で合計に含めています。${combined ? '<br>まとめて表示しています。行をタップすると、その人のデータとして編集できます。' : ''}</p>`;
 
   // 同じ名前のカテゴリーは1つにまとめる（まとめて表示のとき、ユーザーごとのカテゴリーを合わせるため）
   const groups = [];
@@ -647,7 +659,8 @@ function renderSummary() {
 // 支出が「支払いが発生する月」に、いくら発生するか。
 // 支払月が決まらないもの（未設定）は、月あたりに換算して毎月に入れる（spread: true）。
 function chargesInMonth(cost, idx) {
-  if (!cost.active || !inPeriod(cost, idx) || isIrregular(cost)) return null;
+  if (!cost.active || !inPeriod(cost, idx) || isExcluded(cost)) return null;
+  if (isReserve(cost)) return { ...reserveRange(cost), spread: false, reserve: true };
   const r = amountRange(cost);
   const m = ymMonth(idx);
   const pm = Number(cost.paymentMonth) || 0;
@@ -702,7 +715,7 @@ function monthlyDebits(from, to) {
       slot.lo += ch.lo;
       slot.hi += ch.hi;
       if (cost._pid) slot.byPid[cost._pid] = (slot.byPid[cost._pid] || 0) + ch.lo;
-      slot.items.push({ cost, lo: ch.lo, hi: ch.hi, spread: ch.spread, usedIn: shift ? i : null });
+      slot.items.push({ cost, lo: ch.lo, hi: ch.hi, spread: ch.spread, reserve: ch.reserve, usedIn: shift ? i : null });
     }
   }
   return result;
@@ -836,6 +849,7 @@ function renderChart() {
     const notes = [esc(paymentSummary(it.cost))];
     if (it.usedIn !== null) notes.push(`${ymMonth(it.usedIn)}月利用分`);
     if (it.spread) notes.push('支払月未設定（月割り）');
+    if (it.reserve) notes.push('不定期・毎月積立');
     html += `
       <button class="row" data-action="${it.cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${it.cost.feeOfCard || it.cost.id}"${it.cost.feeOfCard ? ' data-from="fee"' : ''}>
         <div class="main">
@@ -1169,6 +1183,11 @@ function openCostSheet(cost) {
         ${selectField('支払月', 'paymentMonth', options([[0, '未設定'], ...Array.from({ length: 12 }, (_, i) => [i + 1, `${i + 1}月`])], c.paymentMonth || 0))}
         <div class="field meta" id="month-hint"></div>
       </div>
+      <div id="irregular-row">
+        ${selectField('合計への入れ方', 'irregularMode', options([['exclude', '合計に入れない'], ['reserve', '毎月積み立てとして入れる']], c.irregularMode || 'exclude'))}
+        <div class="field" id="reserve-row"><label for="f-reserveAmount">毎月の積立額</label><input id="f-reserveAmount" name="reserveAmount" type="number" inputmode="numeric" min="0" step="1" value="${esc(c.reserveAmount || '')}" placeholder="0"><span class="unit">円</span></div>
+        <div class="field meta" id="irregular-hint"></div>
+      </div>
       <div id="day-row">${selectField('支払日', 'paymentDay', dayOptions(c.paymentDay))}</div>
     </div>
     ${sectionTitle('支払い方法')}
@@ -1234,6 +1253,8 @@ function openCostSheet(cost) {
           amountMax: d.isRange ? Math.max(0, Math.round(Number(d.amountMax) || 0)) : 0,
           cycle: d.cycle,
           paymentDay: d.cycle === 'irregular' ? 0 : Number(d.paymentDay) || 0,
+          irregularMode: d.cycle === 'irregular' && d.irregularMode === 'reserve' ? 'reserve' : '',
+          reserveAmount: d.cycle === 'irregular' && d.irregularMode === 'reserve' ? Math.max(0, Math.round(Number(d.reserveAmount) || 0)) : 0,
           paymentMonth: d.cycle === 'monthly' || d.cycle === 'irregular' ? 0 : Number(d.paymentMonth) || 0,
           years: d.cycle === 'multiyear' ? Number(d.years) || 5 : 0,
           nextYear: d.cycle === 'multiyear' ? Number(d.nextYear) || 0 : 0,
@@ -1277,6 +1298,12 @@ function openCostSheet(cost) {
     form.querySelector('#nextyear-row').hidden = cycle !== 'multiyear';
     form.querySelector('#month-row').hidden = cycle === 'monthly' || cycle === 'irregular';
     form.querySelector('#day-row').hidden = cycle === 'irregular';
+    const reserve = form.elements.irregularMode.value === 'reserve';
+    form.querySelector('#irregular-row').hidden = cycle !== 'irregular';
+    form.querySelector('#reserve-row').hidden = !reserve;
+    form.querySelector('#irregular-hint').textContent = reserve
+      ? '積立額を毎月の支出として合計とグラフに入れます。上の金額は1回あたりの目安です。'
+      : '月あたり・年間の合計とグラフには入れません。';
     const list = paymentMonths(cycle, Number(form.elements.paymentMonth.value));
     const hint = form.querySelector('#month-hint');
     const multi = ['bimonthly', 'quarterly', 'semiannual'].includes(cycle);
@@ -1285,6 +1312,7 @@ function openCostSheet(cost) {
   };
   form.elements.cycle.addEventListener('change', updateCycle);
   form.elements.paymentMonth.addEventListener('change', updateCycle);
+  form.elements.irregularMode.addEventListener('change', updateCycle);
   updateCycle();
   form.elements.method.addEventListener('change', update);
   form.elements.cardId.addEventListener('change', update);
