@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.7.1';
+const APP_VERSION = '2.7.2';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -557,6 +557,22 @@ function loginLink(x, kind) {
   return '';
 }
 
+// 開く先を、人が確かめられる形で表す（例：www.smbc.co.jp）
+function linkDestination(href) {
+  if (!href) return '';
+  try {
+    const url = new URL(href);
+    if (url.protocol === 'shortcuts:') {
+      const name = url.searchParams.get('name');
+      return name ? `ショートカット「${name}」` : 'ショートカット';
+    }
+    if (url.protocol === 'https:') return url.hostname === 'apps.apple.com' ? 'App Store（apps.apple.com）' : url.hostname;
+    return `アプリ（${url.protocol}//）`;
+  } catch (e) {
+    return '';
+  }
+}
+
 function openLoginChooser(x) {
   if (!x) return;
   const title = x.bankName ? accountName(x) : x.name;
@@ -566,8 +582,8 @@ function openLoginChooser(x) {
     body: `
       ${sectionTitle('ログイン方法を選ぶ')}
       <div class="group">
-        <a class="row link-row" ${openLinkAttrs(safeLoginUrl(x.loginUrl))}><span class="emoji">🌐</span><div class="main">ウェブで開く</div><span class="chev">›</span></a>
-        <a class="row link-row" ${openLinkAttrs(appHref(x))}><span class="emoji">📱</span><div class="main">アプリで開く</div><span class="chev">›</span></a>
+        <a class="row link-row" ${openLinkAttrs(safeLoginUrl(x.loginUrl))}><span class="emoji">🌐</span><div class="main"><div class="name">ウェブで開く</div><div class="meta">${esc(linkDestination(safeLoginUrl(x.loginUrl)))}</div></div><span class="chev">›</span></a>
+        <a class="row link-row" ${openLinkAttrs(appHref(x))}><span class="emoji">📱</span><div class="main"><div class="name">アプリで開く</div><div class="meta">${esc(linkDestination(appHref(x)))}</div></div><span class="chev">›</span></a>
       </div>
       <p class="footnote">ログインはiPhoneのパスキー・パスワード自動入力・Face IDで行ってください。</p>`,
     onSubmit: () => {},
@@ -1292,7 +1308,7 @@ function renderSettings() {
       <button class="row" data-action="import"><div class="main">データを読み込む</div><div class="right meta">今のデータは置き換わります</div></button>
       ${brokenEntries().length ? `<button class="row" data-action="broken-data"><div class="main">⚠️ 読めなかったデータ</div><div class="right meta">${brokenEntries().length}件</div></button>` : ''}
     </div>
-    <p class="footnote">今のユーザー（${esc(currentProfile().name)}）のデータを書き出し・読み込みします。Googleと連携していないユーザーのデータは、このiPhoneのブラウザの中だけに保存されます。機種変更やSafariのデータ削除に備えて、ときどき書き出してファイルアプリやiCloud Driveに保存しておくと安心です。</p>
+    <p class="footnote">今のユーザー（${esc(currentProfile().name)}）のデータを書き出し・読み込みします。Googleと連携していないユーザーのデータは、このiPhoneのブラウザの中だけに保存されます。機種変更やSafariのデータ削除に備えて、ときどき書き出してファイルアプリやiCloud Driveに保存しておくと安心です。<br>このiPhoneの中のデータと書き出したファイルは暗号化されません（暗号化されるのはGoogleドライブに保存するデータだけです）。</p>
     <input type="file" id="import-file" accept="application/json,.json" hidden>`;
 
   html += sectionTitle('このアプリについて');
@@ -1399,6 +1415,7 @@ function loginUrlField(x) {
   return `${sectionTitle('ログイン')}
     <div class="group">
       ${textField('ウェブ：ログインページのURL（任意）', 'loginUrl', x.loginUrl, 'https://', URL_INPUT)}
+      <div class="row meta" data-login-host hidden></div>
       ${selectField('アプリ', 'appShortcutId', options([['', 'なし'], ...sortedShortcuts().map((sc) => [sc.id, sc.name]), [OTHER_APP, 'その他（App Store・URL）']], currentAppChoice(x)))}
       <div data-app-other>
         ${textField('App StoreのリンクかアプリのURL', 'appUrl', x.appUrl, 'https://apps.apple.com/jp/app/…', URL_INPUT)}
@@ -1436,6 +1453,20 @@ function wireAppChoice(form, target) {
   };
   sel.addEventListener('change', update);
   update();
+
+  // ウェブのURLを入れたら、開く先（ドメイン）を表示して確かめられるように
+  const urlInput = form.elements.loginUrl;
+  const hostEl = form.querySelector('[data-login-host]');
+  if (urlInput && hostEl) {
+    const showHost = () => {
+      const v = urlInput.value.trim();
+      const dest = linkDestination(safeLoginUrl(v));
+      hostEl.hidden = !v;
+      hostEl.textContent = dest ? `開く先：${dest}` : 'https:// で始まるアドレスを入力してください';
+    };
+    urlInput.addEventListener('input', showHost);
+    showHost();
+  }
 
   form.querySelector('[data-sc="create"]').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -3013,6 +3044,7 @@ function chooseConflict(pid, remote) {
 /* ---------- バックアップ ---------- */
 
 async function exportData() {
+  if (!confirm('書き出したファイルは暗号化されません（Googleドライブの暗号化をオンにしていても同じです）。\n支出・カード・口座の情報が、そのまま読める形で入ります。保管場所に気をつけてください。\n\n書き出しますか？')) return;
   const date = new Date().toISOString().slice(0, 10);
   const fileName = `kakei-backup-${currentProfile().name.replace(/[\\/:*?"<>|\s]/g, '_')}-${date}.json`;
   await shareOrDownload(new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' }), fileName);
