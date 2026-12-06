@@ -224,6 +224,7 @@ async function encAfterSync(pid, push) {
   if (!c || encState(pid) !== 'on') return;
   if (c.migratePending) await replaceWithEncryptedFile(pid);
   else if (c.wrapsDirty) await push();
+  if (encConfig(pid)?.cleanupPending) await deleteOldDriveFiles(pid);
 }
 
 async function listDriveFiles(pid, name) {
@@ -239,12 +240,30 @@ async function replaceWithEncryptedFile(pid) {
   const d = dataOf(pid);
   const at = d.updatedAt;
   const f = await uploadDriveFile(pid, d, null);
-  for (const old of await listDriveFiles(pid, DRIVE_FILE)) {
-    if (old.id !== f.id) await deleteDriveFile(pid, old.id).catch((e) => console.warn('delete:', e));
-  }
   setSyncMeta(pid, { fileId: f.id, syncedAt: at, remoteModified: f.modifiedTime, lastSync: Date.now() });
+  // 暗号化したファイルは保存できた。古い（暗号化前の）ファイルの削除は、確かめられるまで何度でもやり直す。
   const c = encConfig(pid);
-  if (c) { delete c.migratePending; setEncConfig(pid, c); }
+  if (c) { delete c.migratePending; c.cleanupPending = true; setEncConfig(pid, c); }
+  await deleteOldDriveFiles(pid);
+}
+
+// 今使っているファイル以外（暗号化前の古いファイル）を消し、残っていないことを確かめる。
+// 消せなかったら cleanupPending を残し、次の同期でやり直す。
+async function deleteOldDriveFiles(pid) {
+  const keep = syncMeta(pid).fileId;
+  if (!keep) return false;
+  for (const old of await listDriveFiles(pid, DRIVE_FILE)) {
+    if (old.id === keep) continue;
+    try {
+      await deleteDriveFile(pid, old.id);
+    } catch (e) {
+      if (!/^（404/.test(e.message)) console.warn('delete:', e); // 404 はすでに消えている
+    }
+  }
+  const left = (await listDriveFiles(pid, DRIVE_FILE)).some((x) => x.id !== keep);
+  const c = encConfig(pid);
+  if (c && !left && c.cleanupPending) { delete c.cleanupPending; setEncConfig(pid, c); }
+  return !left;
 }
 
 /* ---------- Face ID（パスキー） ---------- */
@@ -499,6 +518,8 @@ async function encSetup(pid) {
     await syncNow({ pid, force: true });
     if (encConfig(pid).migratePending) {
       alert('鍵は作りましたが、Googleドライブへの保存がまだ済んでいません。次に同期したときに暗号化して保存します。');
+    } else if (encConfig(pid).cleanupPending) {
+      alert('暗号化したデータをGoogleドライブに保存しました。ただ、暗号化する前の古いファイルをまだ削除できていません。次に同期したときに、もう一度削除します。');
     } else {
       toast(`「${p.name}」のデータを暗号化しました`);
     }
@@ -772,9 +793,21 @@ async function encNewRecovery(pid) {
   c.wraps.recovery = rec;
   c.wrapsDirty = true;
   setEncConfig(pid, c);
-  toast('復旧コードを作り直しました（前のコードは使えなくなります）');
-  syncNow({ pid, force: true });
+  toast('新しい復旧コードをGoogleドライブに保存しています…');
+  try {
+    await syncNow({ pid, force: true });
+  } catch (e) {
+    console.warn('recovery sync:', e);
+  }
+  if (!encConfig(pid)?.wrapsDirty) {
+    toast('新しい復旧コードを保存しました。前のコードは使えなくなりました');
+  } else {
+    alert('新しい復旧コードは、このiPhoneには保存しました。Googleドライブへの保存はまだ済んでいないため、次に同期したときに保存します。\nそれまでは、前の復旧コードもまだ使える状態です。');
+  }
 }
+
+// 暗号化で守られる範囲（守られないものも書いておく）
+const ENC_SCOPE_NOTE = '<p class="footnote">暗号化されるのは、Googleドライブに保存するデータです。<b>このiPhoneの中のデータと、「データを書き出す」で作るファイルは暗号化されません。</b>iPhoneは画面ロック（Face ID・パスコード）で守り、書き出したファイルは保管場所に気をつけてください。</p>';
 
 // ユーザー編集画面の「暗号化」の欄
 function encSection(p) {
@@ -783,16 +816,18 @@ function encSection(p) {
   let html = sectionTitle('暗号化');
   if (st === 'off') {
     html += `<div class="group"><button type="button" class="row link" data-action="enc-setup" data-id="${esc(p.id)}">🔒 Googleドライブのデータを暗号化する</button></div>
-      <p class="footnote">このユーザー専用の鍵で暗号化してからドライブに保存します。最初にFace IDの登録と復旧コードの控えを行えば、あとは自動です（iOS 18.4以上推奨）。</p>`;
+      <p class="footnote">このユーザー専用の鍵で暗号化してからドライブに保存します。最初にFace IDの登録と復旧コードの控えを行えば、あとは自動です（iOS 18.4以上推奨）。</p>
+      ${ENC_SCOPE_NOTE}`;
   } else if (st === 'on') {
     const c = encConfig(p.id);
     html += `<div class="group">
-        <div class="row"><span class="emoji">🔒</span><div class="main"><div class="name">暗号化オン</div><div class="meta">このiPhoneに鍵があります・Face ID ${c.wraps.passkeys.length}件・復旧コード${c.wraps.recovery ? 'あり' : 'なし'}</div></div></div>
+        <div class="row"><span class="emoji">🔒</span><div class="main"><div class="name">暗号化オン</div><div class="meta">このiPhoneに鍵があります・Face ID ${c.wraps.passkeys.length}件・復旧コード${c.wraps.recovery ? 'あり' : 'なし'}</div>${c.migratePending ? '<div class="meta warn">Googleドライブへの暗号化保存が済んでいません（次の同期で行います）</div>' : ''}${c.cleanupPending ? '<div class="meta warn">暗号化する前の古いファイルを削除できていません（次の同期でやり直します）</div>' : ''}${c.wrapsDirty ? '<div class="meta warn">鍵の控え（Face ID・復旧コード）をGoogleドライブに保存できていません（次の同期で行います）</div>' : ''}</div></div>
         <button type="button" class="row link" data-action="enc-give" data-id="${esc(p.id)}">ほかのiPhoneに鍵を渡す</button>
         <button type="button" class="row link" data-action="enc-add-passkey" data-id="${esc(p.id)}">このiPhoneのFace IDを登録する</button>
         <button type="button" class="row link" data-action="enc-new-recovery" data-id="${esc(p.id)}">復旧コードを作り直す</button>
       </div>
-      <p class="footnote">共用ユーザーのもう1台のiPhoneには「ほかのiPhoneに鍵を渡す」で1回だけ鍵を渡します。受け取った側は、自分のFace IDを登録できます。</p>`;
+      <p class="footnote">共用ユーザーのもう1台のiPhoneには「ほかのiPhoneに鍵を渡す」で1回だけ鍵を渡します。受け取った側は、自分のFace IDを登録できます。</p>
+      ${ENC_SCOPE_NOTE}`;
   } else {
     html += `<div class="group">
         <div class="row"><span class="emoji">🔒</span><div class="main"><div class="name">暗号化されています</div><div class="meta">このiPhoneには鍵がありません</div></div></div>
