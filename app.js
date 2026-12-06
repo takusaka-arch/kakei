@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.10.1';
+const APP_VERSION = '2.11.0';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -82,6 +82,8 @@ function emptyData() {
     cards: [],
     costs: [],
     shortcuts: [],
+    balances: [], // 口座の残高の記録 { accountId, date: 'YYYY-MM-DD', amount, note }
+    incomes: [], // 入金予定 { name, accountId, amount, cycle: 'monthly'|'once', day, shift, date, note }
   };
 }
 
@@ -323,6 +325,18 @@ function normalize(d) {
       return x;
     }),
     shortcuts: rows(d.shortcuts).map(withId),
+    balances: rows(d.balances).map(withId).map((x) => {
+      refs(x, ['accountId']);
+      x.date = validDate(x.date) ? x.date : '';
+      x.amount = Number(x.amount) || 0;
+      return x;
+    }).filter((x) => x.date),
+    incomes: rows(d.incomes).map(withId).map((x) => {
+      refs(x, ['accountId']);
+      if ('date' in x) x.date = validDate(x.date) ? x.date : '';
+      x.amount = Number(x.amount) || 0;
+      return x;
+    }),
   };
 }
 
@@ -390,6 +404,27 @@ function cardExpiry(c) {
   return { level: 'ok', label, text: '' };
 }
 const ymLabel = (idx) => `${ymYear(idx)}年${ymMonth(idx)}月`;
+// 日付は「YYYY-MM-DD」の文字列で扱う（その端末の日付。時刻・時差は持たない）
+const pad2 = (n) => String(n).padStart(2, '0');
+const ymdStr = (y, m, d) => `${y}-${pad2(m)}-${pad2(d)}`;
+function daysInMonth(y, m) { return new Date(y, m, 0).getDate(); } // 読み込み時（normalize）にも使うので関数宣言にする
+function validDate(str) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(typeof str === 'string' ? str : '');
+  return !!m && Number(m[2]) >= 1 && Number(m[2]) <= 12 && Number(m[3]) >= 1 && Number(m[3]) <= daysInMonth(Number(m[1]), Number(m[2]));
+}
+const todayStr = () => {
+  const d = new Date();
+  return ymdStr(d.getFullYear(), d.getMonth() + 1, d.getDate());
+};
+const dateIndex = (str) => ymIndex(Number(str.slice(0, 4)), Number(str.slice(5, 7)));
+const WEEKDAYS = '日月火水木金土';
+// 「12月25日（木）」。今年でなければ年も付ける
+function dateLabel(str) {
+  if (!validDate(str)) return '';
+  const y = Number(str.slice(0, 4)), m = Number(str.slice(5, 7)), d = Number(str.slice(8));
+  const w = WEEKDAYS[new Date(y, m - 1, d).getDay()];
+  return `${y === new Date().getFullYear() ? '' : `${y}年`}${m}月${d}日（${w}）`;
+}
 const nowIndex = () => {
   const d = new Date();
   return ymIndex(d.getFullYear(), d.getMonth() + 1);
@@ -719,6 +754,7 @@ let currentTab = 'costs';
 const TABS = {
   costs: { title: '支出', render: renderCosts, add: () => openCostSheet(null) },
   summary: { title: '支払い方法別', render: renderSummary },
+  balance: { title: '残高', render: renderBalance, add: openBalanceAddMenu },
   chart: { title: '月別の支出', render: renderChart },
   wallet: { title: 'カード・口座', render: renderWallet, add: openAddMenu },
   settings: { title: '設定', render: renderSettings },
@@ -736,7 +772,7 @@ function splitId(id) {
   return i < 0 ? null : { pid: id.slice(0, i), id: id.slice(i + 1) };
 }
 function mergedData() {
-  const out = { version: 1, updatedAt: 0, categories: [], accounts: [], cards: [], costs: [], shortcuts: [] };
+  const out = { version: 1, updatedAt: 0, categories: [], accounts: [], cards: [], costs: [], shortcuts: [], balances: [], incomes: [] };
   for (const pid of combinedPids()) {
     const d = dataOf(pid);
     const j = (id) => joinId(pid, id);
@@ -747,6 +783,8 @@ function mergedData() {
     out.costs.push(
       ...d.costs.map((x) => ({ ...x, id: j(x.id), categoryId: j(x.categoryId), accountId: j(x.accountId), cardId: j(x.cardId), _pid: pid }))
     );
+    out.balances.push(...d.balances.map((x) => ({ ...x, id: j(x.id), accountId: j(x.accountId), _pid: pid })));
+    out.incomes.push(...d.incomes.map((x) => ({ ...x, id: j(x.id), accountId: j(x.accountId), _pid: pid })));
   }
   return out;
 }
@@ -1033,6 +1071,326 @@ function renderNextDebits() {
     html += '<p class="footnote">上の口座ごとの合計にも入っています。支払日（カードは引き落とし日）を入れると、いつまでに残高が必要か分かります。</p>';
   }
   return html;
+}
+
+/* ---------- 残高（口座の残高の記録・入金予定・見込み） ---------- */
+
+const INCOME_SHIFTS = { before: '前の平日', after: '次の平日', none: 'ずらさない' };
+const sortedIncomes = () => [...db.incomes].sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0) || String(a.name).localeCompare(String(b.name), 'ja'));
+// 新しい順の残高の記録（同じ日なら後に記録したほうを新しいとする）
+const balancesOf = (accountId) =>
+  db.balances.filter((b) => b.accountId === accountId).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (b.createdAt || 0) - (a.createdAt || 0)));
+const latestBalance = (accountId) => balancesOf(accountId)[0] || null;
+
+// 金額の入力（「352,000」「¥352000」「−1,000」なども受け付ける）。読めなければ NaN
+function parseYen(v) {
+  const s = String(v ?? '').normalize('NFKC').replace(/[,¥円\s]/g, '').replace(/^[−ー]/, '-');
+  return s && /^-?\d+(\.\d+)?$/.test(s) ? Math.round(Number(s)) : NaN;
+}
+
+// 入金予定の「いつ」の表示
+function incomeScheduleText(x) {
+  if (x.cycle === 'once') return validDate(x.date) ? dateLabel(x.date) : '日付未設定';
+  const shift = INCOME_SHIFTS[x.shift] && x.shift !== 'none' ? `（土日は${INCOME_SHIFTS[x.shift]}）` : '';
+  return `毎月${dayLabel(Number(x.day) || 31)}${shift}`;
+}
+
+// 土日なら、前（または次）の平日にずらす。祝日は見ない
+function shiftWeekend(y, m, d, shift) {
+  const dt = new Date(y, m - 1, d);
+  if (shift === 'before') while ([0, 6].includes(dt.getDay())) dt.setDate(dt.getDate() - 1);
+  else if (shift === 'after') while ([0, 6].includes(dt.getDay())) dt.setDate(dt.getDate() + 1);
+  return ymdStr(dt.getFullYear(), dt.getMonth() + 1, dt.getDate());
+}
+
+// 入金予定が from より後〜 to まで（日付の文字列）に入る日の一覧
+function incomeDates(x, from, to) {
+  if (x.cycle === 'once') return validDate(x.date) && x.date > from && x.date <= to ? [x.date] : [];
+  const out = [];
+  // 土日をずらすと前後の月にはみ出すことがあるので、1か月広めに見る
+  for (let i = dateIndex(from) - 1; i <= dateIndex(to) + 1; i++) {
+    const y = ymYear(i), m = ymMonth(i);
+    const d = Math.min(Number(x.day) || 31, daysInMonth(y, m));
+    const date = shiftWeekend(y, m, d, x.shift || 'none');
+    if (date > from && date <= to) out.push(date);
+  }
+  return out;
+}
+
+// その口座から from より後〜 to までに出ていく予定（口座引き落としの支出と、カードの引き落とし）
+// カードは引き落とし日ごとに1件にまとめる。不定期の積み立ては実際には出ていかないので入れない。
+function debitEvents(accountId, from, to) {
+  const fi = dateIndex(from), ti = dateIndex(to);
+  const events = [];
+  const byCard = new Map();
+  for (const [idx, slot] of monthlyDebits(fi, ti)) {
+    const y = ymYear(idx), m = ymMonth(idx), last = daysInMonth(y, m);
+    for (const it of slot.items) {
+      if (it.reserve) continue;
+      const cost = it.cost;
+      let day = 0, c = null;
+      if (cost.method === 'bankDebit') {
+        if (cost.accountId !== accountId) continue;
+        day = Number(cost.paymentDay) || 0;
+      } else if (cost.method === 'creditCard') {
+        c = card(cost.cardId);
+        if (!c || c.accountId !== accountId) continue;
+        day = Number(c.paymentDay) || 0;
+      } else continue;
+      const date = ymdStr(y, m, day ? Math.min(day, last) : last); // 日付未設定はその月の末日に置く
+      if (date <= from || date > to) continue;
+      const est = !!(it.spread || it.prev);
+      if (c) {
+        const key = `${c.id}|${date}`;
+        let ev = byCard.get(key);
+        if (!ev) {
+          ev = { date, kind: 'out', name: `${c.name} 引き落とし`, lo: 0, hi: 0, card: c, count: 0, est: false, noDay: !day };
+          byCard.set(key, ev);
+          events.push(ev);
+        }
+        ev.lo += it.lo; ev.hi += it.hi; ev.count++; ev.est = ev.est || est;
+      } else {
+        events.push({ date, kind: 'out', name: cost.name, lo: it.lo, hi: it.hi, cost, est, noDay: !day });
+      }
+    }
+  }
+  return events;
+}
+
+// 口座の残高の見込み。最新の記録から、入金予定を足し、引き落とし予定を引いていく。
+// 記録した日の入出金は、記録した残高に入っているものとする。同じ日は入金を先に数える。
+function balanceProjection(accountId, to) {
+  const snap = latestBalance(accountId);
+  if (!snap) return null;
+  const events = [];
+  for (const x of db.incomes) {
+    if (x.accountId !== accountId) continue;
+    for (const date of incomeDates(x, snap.date, to)) events.push({ date, kind: 'in', name: x.name || '入金', lo: Number(x.amount) || 0, hi: Number(x.amount) || 0, income: x });
+  }
+  events.push(...debitEvents(accountId, snap.date, to));
+  events.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.kind === b.kind ? 0 : a.kind === 'in' ? -1 : 1));
+  let bal = { lo: Number(snap.amount) || 0, hi: Number(snap.amount) || 0 };
+  let min = { ...bal, date: snap.date };
+  for (const ev of events) {
+    bal = ev.kind === 'in' ? { lo: bal.lo + ev.lo, hi: bal.hi + ev.hi } : { lo: bal.lo - ev.hi, hi: bal.hi - ev.lo };
+    ev.after = bal;
+    if (bal.lo < min.lo) min = { ...bal, date: ev.date };
+  }
+  // 日付 d の終わりの時点の残高
+  const at = (d) => {
+    let r = { lo: Number(snap.amount) || 0, hi: Number(snap.amount) || 0 };
+    for (const ev of events) if (ev.date <= d) r = ev.after;
+    return r;
+  };
+  return { snap, events, at, min, end: bal };
+}
+
+// 残高の範囲（支出に幅があると幅が出る）。マイナスは赤
+function balanceHtml(r) {
+  const neg = Math.round(r.lo) < 0;
+  return `<span class="${neg ? 'neg' : ''}">${yenRange(r)}</span>`;
+}
+
+function renderBalance() {
+  const accounts = sortedAccounts();
+  if (!accounts.length) {
+    return `<div class="empty"><div class="big">💰</div>銀行口座が登録されていません。<br>「カード・口座」タブで口座を登録すると、残高を記録できます。<div><button type="button" class="primary-btn" data-action="add-account">＋ 銀行口座を追加</button></div></div>`;
+  }
+  const today = todayStr();
+  const now = nowIndex();
+  const horizon = ymdStr(ymYear(now + 1), ymMonth(now + 1), daysInMonth(ymYear(now + 1), ymMonth(now + 1))); // 来月末
+  let html = '';
+
+  for (const a of accounts) {
+    const p = balanceProjection(a.id, horizon);
+    html += sectionTitle(`${markOf(a)}🏦 ${esc(accountName(a))}`, p ? `${dateLabel(p.snap.date)}記録` : '');
+    html += '<div class="group">';
+    if (!p) {
+      html += `<div class="row muted">残高がまだ記録されていません</div>
+        <button class="row link" data-action="add-balance" data-account="${esc(a.id)}">＋ 今の残高を記録</button></div>`;
+      continue;
+    }
+    const nowBal = p.at(today);
+    const moved = p.events.some((ev) => ev.date <= today);
+    html += `<div class="row total"><div class="main">今の残高（見込み）<div class="meta">${moved ? `${dateLabel(p.snap.date)}の ${yen(p.snap.amount)} から計算` : '記録した残高'}</div></div><div class="right amount">${balanceHtml(nowBal)}</div></div>`;
+    const nextIn = p.events.find((ev) => ev.kind === 'in' && ev.date > today);
+    if (nextIn) {
+      const dayBefore = (() => { const [y, m, d] = nextIn.date.split('-').map(Number); const dt = new Date(y, m - 1, d - 1); return ymdStr(dt.getFullYear(), dt.getMonth() + 1, dt.getDate()); })();
+      html += `<div class="row"><div class="main">${esc(nextIn.name)}の前日<div class="meta">${dateLabel(dayBefore)}</div></div><div class="right amount">${balanceHtml(p.at(dayBefore))}</div></div>`;
+      html += `<div class="row"><div class="main">${esc(nextIn.name)}の入金後<div class="meta">${dateLabel(nextIn.date)} ＋${yen(nextIn.lo)}</div></div><div class="right amount">${balanceHtml(p.at(nextIn.date))}</div></div>`;
+    }
+    html += `<div class="row"><div class="main">来月末<div class="meta">${dateLabel(horizon)}</div></div><div class="right amount">${balanceHtml(p.end)}</div></div>`;
+    if (Math.round(p.min.lo) < 0) {
+      html += `<div class="row"><div class="main"><div class="meta danger">⚠️ ${dateLabel(p.min.date)}に残高が足りなくなる見込みです（${yen(p.min.lo)}）</div></div></div>`;
+    }
+    const upcoming = p.events.filter((ev) => ev.date > today);
+    if (upcoming.length) {
+      html += `<details><summary class="row"><span class="chev">›</span><div class="main">これからの入出金<div class="meta">来月末まで ${upcoming.length}件</div></div></summary>
+        ${upcoming.map((ev) => {
+          const notes = [dateLabel(ev.date)];
+          if (ev.noDay) notes.push('日付未設定（月末で計算）');
+          if (ev.est) notes.push('推計');
+          if (ev.card && ev.count) notes.push(`${ev.count}件`);
+          const action = ev.income ? `data-action="edit-income" data-id="${esc(ev.income.id)}"` : ev.card ? `data-action="edit-card" data-id="${esc(ev.card.id)}"` : ev.cost.feeOfCard ? `data-action="edit-card" data-id="${esc(ev.cost.feeOfCard)}" data-from="fee"` : `data-action="edit-cost" data-id="${esc(ev.cost.id)}"`;
+          return `<button class="row child" ${action}>
+            <div class="main"><div class="name">${ev.kind === 'in' ? '⬆︎' : '⬇︎'} ${esc(ev.name)}</div><div class="meta${ev.noDay || ev.est ? ' warn' : ''}">${notes.join(' ・ ')}</div></div>
+            <div class="right"><div class="amount ${ev.kind === 'in' ? 'pos' : ''}">${ev.kind === 'in' ? '＋' : '−'}${yenRange(ev)}</div><div class="meta">残高 ${balanceHtml(ev.after)}</div></div>
+          </button>`;
+        }).join('')}
+      </details>`;
+    }
+    html += `<button class="row link" data-action="add-balance" data-account="${esc(a.id)}">＋ 今の残高を記録</button></div>`;
+  }
+  html += `<p class="footnote">最新の記録から、入金予定を足し、この口座から引き落とされる支出（口座引き落とし・カードの引き落とし）を引いて計算しています。記録した日の入出金は、記録した残高に入っているものとしています。金額に幅がある支出があると、残高も幅で表示します。</p>`;
+
+  // 入金予定
+  const incomes = sortedIncomes();
+  html += sectionTitle('入金予定');
+  html += '<div class="group">';
+  if (!incomes.length) html += '<div class="row muted">入金予定はありません</div>';
+  for (const x of incomes) {
+    const a = account(x.accountId);
+    const past = x.cycle === 'once' && validDate(x.date) && x.date < today;
+    html += `<button class="row${past ? ' inactive' : ''}" data-action="edit-income" data-id="${esc(x.id)}">
+      <div class="main"><div class="name">${markOf(x)}${esc(x.name || '入金')}</div><div class="meta${a ? '' : ' warn'}">🏦 ${a ? esc(accountName(a)) : '口座未設定'}</div></div>
+      <div class="right"><div class="amount">${yen(Number(x.amount) || 0)}</div><div class="meta">${esc(incomeScheduleText(x))}${past ? ' ・ 済み' : ''}</div></div>
+    </button>`;
+  }
+  html += `<button class="row link" data-action="add-income">＋ 入金予定を追加</button></div>`;
+
+  // 残高の記録
+  const records = [...db.balances].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (b.createdAt || 0) - (a.createdAt || 0)));
+  if (records.length) {
+    const prevOf = (b) => balancesOf(b.accountId).find((x) => x.date < b.date || (x.date === b.date && (x.createdAt || 0) < (b.createdAt || 0)));
+    const row = (b) => {
+      const a = account(b.accountId);
+      const prev = prevOf(b);
+      const diff = prev ? b.amount - prev.amount : null;
+      return `<button class="row" data-action="edit-balance" data-id="${esc(b.id)}">
+        <div class="main"><div class="name">${markOf(b)}${dateLabel(b.date)}</div><div class="meta">🏦 ${a ? esc(accountName(a)) : '口座なし'}${b.note ? ` ・ ${esc(b.note)}` : ''}</div></div>
+        <div class="right"><div class="amount">${yen(b.amount)}</div>${diff !== null ? `<div class="meta ${diff > 0 ? 'pos' : diff < 0 ? 'neg' : ''}">${diff > 0 ? '＋' : diff < 0 ? '−' : '±'}${yen(Math.abs(diff))}</div>` : ''}</div>
+      </button>`;
+    };
+    html += sectionTitle('残高の記録', `${records.length}件`);
+    html += `<div class="group">${records.slice(0, 10).map(row).join('')}`;
+    if (records.length > 10) html += `<details><summary class="row link">さらに${records.length - 10}件を表示</summary>${records.slice(10).map(row).join('')}</details>`;
+    html += '</div>';
+  }
+  return html;
+}
+
+function openBalanceAddMenu() {
+  openSheet({
+    title: '追加',
+    submitLabel: '',
+    body: `
+      <div class="group" style="margin-top:16px">
+        <button type="button" class="row" data-action="add-balance">🏦 今の残高を記録</button>
+        <button type="button" class="row" data-action="add-income">⬆︎ 入金予定を追加</button>
+      </div>`,
+    onSubmit: () => {},
+  });
+}
+
+const accountOptions = (selected) => options([['', '選んでください'], ...sortedAccounts().map((a) => [a.id, accountName(a)])], selected);
+const dateField = (label, name, value) =>
+  `<div class="field"><label for="f-${name}">${label}</label><input id="f-${name}" name="${name}" type="date" value="${esc(value)}"></div>`;
+const yenField = (label, name, value, placeholder) =>
+  `<div class="field"><label for="f-${name}">${label}</label><input id="f-${name}" name="${name}" inputmode="numeric" autocomplete="off" value="${esc(value)}" placeholder="${esc(placeholder)}"><span class="unit">円</span></div>`;
+
+function openBalanceSheet(b, accountId = '') {
+  if (!db.accounts.length) { alert('先に「カード・口座」タブで銀行口座を登録してください。'); return; }
+  const x = b || { accountId: accountId || (db.accounts.length === 1 ? db.accounts[0].id : ''), date: todayStr(), amount: '', note: '' };
+  openSheet({
+    title: b ? '残高の記録を編集' : '残高を記録',
+    body: `
+      ${sectionTitle('残高')}
+      <div class="group">
+        ${selectField('口座', 'accountId', accountOptions(x.accountId))}
+        ${dateField('日付', 'date', x.date)}
+        ${yenField('残高', 'amount', x.amount === '' ? '' : Number(x.amount).toLocaleString('ja-JP'), '例：352,000')}
+      </div>
+      <p class="footnote">通帳や銀行のアプリで見た、その日の残高を入れます。その日の入出金はこの残高に入っているものとして、見込みを計算します。</p>
+      ${sectionTitle('メモ')}
+      <div class="group">${noteField(x.note)}</div>`,
+    deleteLabel: 'この記録を削除',
+    onDelete: b
+      ? () => {
+          if (!confirm(`${dateLabel(b.date)}の残高の記録（${yen(b.amount)}）を削除しますか？`)) return false;
+          return save(() => { db.balances = db.balances.filter((y) => y.id !== b.id); });
+        }
+      : null,
+    onSubmit: (d) => {
+      if (!account(d.accountId)) return fieldError('口座を選んでください', 'accountId');
+      if (!validDate(d.date)) return fieldError('日付を入れてください', 'date');
+      const amount = parseYen(d.amount);
+      if (!Number.isFinite(amount)) return fieldError('残高を数字で入れてください', 'amount');
+      return save(() => {
+        const target = b || { id: uid(), createdAt: Date.now() };
+        Object.assign(target, { accountId: d.accountId, date: d.date, amount, note: d.note });
+        if (!b) db.balances.push(target);
+      });
+    },
+  });
+}
+
+function openIncomeSheet(inc, accountId = '') {
+  if (!db.accounts.length) { alert('先に「カード・口座」タブで銀行口座を登録してください。'); return; }
+  const x = inc || { name: '給与', accountId: accountId || (db.accounts.length === 1 ? db.accounts[0].id : ''), amount: '', cycle: 'monthly', day: 25, shift: 'before', date: todayStr(), note: '' };
+  const days = options(Array.from({ length: 31 }, (_, i) => [i + 1, dayLabel(i + 1)]), Number(x.day) || 31);
+  const form = openSheet({
+    title: inc ? '入金予定を編集' : '入金予定を追加',
+    body: `
+      ${sectionTitle('入金')}
+      <div class="group">
+        ${textField('名前', 'name', x.name, '例：給与・賞与', 'required autocomplete="off"')}
+        ${selectField('入金先の口座', 'accountId', accountOptions(x.accountId))}
+        ${yenField('金額', 'amount', x.amount === '' ? '' : Number(x.amount).toLocaleString('ja-JP'), '例：280,000')}
+      </div>
+      ${sectionTitle('いつ')}
+      <div class="group">
+        ${selectField('くり返し', 'cycle', options([['monthly', '毎月'], ['once', '1回だけ']], x.cycle))}
+        <div data-cycle="monthly">
+          ${selectField('入金日', 'day', days)}
+          ${selectField('土日のとき', 'shift', options(Object.entries(INCOME_SHIFTS), x.shift || 'none'))}
+        </div>
+        <div data-cycle="once">${dateField('入金日', 'date', validDate(x.date) ? x.date : todayStr())}</div>
+      </div>
+      <p class="footnote" data-cycle="monthly">給与が25日で、土日なら前の金曜日に振り込まれる場合は「25日」「前の平日」にします。祝日はずらしません。金額が毎月変わるときは、だいたいの手取り額を入れてください。</p>
+      ${sectionTitle('メモ')}
+      <div class="group">${noteField(x.note)}</div>`,
+    deleteLabel: 'この入金予定を削除',
+    onDelete: inc
+      ? () => {
+          if (!confirm(`入金予定「${inc.name || '入金'}」を削除しますか？`)) return false;
+          return save(() => { db.incomes = db.incomes.filter((y) => y.id !== inc.id); });
+        }
+      : null,
+    onSubmit: (d) => {
+      const name = d.name.trim();
+      if (!name) return fieldError('名前を入れてください', 'name');
+      if (!account(d.accountId)) return fieldError('入金先の口座を選んでください', 'accountId');
+      const amount = parseYen(d.amount);
+      if (!Number.isFinite(amount) || amount <= 0) return fieldError('金額を数字で入れてください', 'amount');
+      const once = d.cycle === 'once';
+      if (once && !validDate(d.date)) return fieldError('入金日を入れてください', 'date');
+      return save(() => {
+        const target = inc || { id: uid(), createdAt: Date.now() };
+        Object.assign(target, {
+          name, accountId: d.accountId, amount, cycle: once ? 'once' : 'monthly',
+          day: once ? 0 : Number(d.day) || 31, shift: once ? 'none' : (INCOME_SHIFTS[d.shift] ? d.shift : 'none'),
+          date: once ? d.date : '', note: d.note,
+        });
+        if (!inc) db.incomes.push(target);
+      });
+    },
+  });
+  const update = () => {
+    const c = form.elements.cycle.value;
+    form.querySelectorAll('[data-cycle]').forEach((el) => { el.hidden = el.dataset.cycle !== c; });
+  };
+  form.elements.cycle.addEventListener('change', update);
+  update();
 }
 
 /* ---------- 月別の支出（グラフ） ---------- */
@@ -1532,6 +1890,7 @@ function renderWallet() {
           <div class="main">
             <div class="name">${markOf(a)}${esc(accountName(a))} <span class="meta">${ACCOUNT_TYPES[a.type] || ''}</span></div>
             <div class="meta">カード ${cardCount}枚 ・ 直接引き落とし ${directCount}件</div>
+            ${latestBalance(a.id) ? `<div class="meta">残高 ${yen(latestBalance(a.id).amount)}（${dateLabel(latestBalance(a.id).date)}記録）</div>` : ''}
           </div>
         </button>
         ${loginLink(a, 'account')}
@@ -2269,9 +2628,12 @@ function openAccountSheet(a) {
     deleteLabel: 'この口座を削除',
     onDelete: a
       ? () => {
-          if (!confirm(`口座「${accountName(a)}」の登録を削除しますか？\nこの口座を使っているカードや支出は消えずに「口座未設定」になります。`)) return false;
+          const nb = db.balances.filter((b) => b.accountId === a.id).length;
+          if (!confirm(`口座「${accountName(a)}」の登録を削除しますか？\nこの口座を使っているカード・支出・入金予定は消えずに「口座未設定」になります。${nb ? `\nこの口座の残高の記録（${nb}件）は削除されます。` : ''}`)) return false;
           return save(() => {
             db.accounts = db.accounts.filter((y) => y.id !== a.id);
+            db.balances = db.balances.filter((b) => b.accountId !== a.id);
+            db.incomes.forEach((y) => { if (y.accountId === a.id) y.accountId = ''; });
             db.cards.forEach((c) => { if (c.accountId === a.id) c.accountId = ''; });
             db.costs.forEach((y) => { if (y.accountId === a.id) y.accountId = ''; });
           });
@@ -2912,8 +3274,14 @@ function applyTransfer(dest, src, sel, choices) {
     done[kind].set(id, out);
     return out;
   };
+  // 口座をコピーするときは、その口座の残高の記録と入金予定も一緒に送る
   const resolveAccount = (id) =>
-    resolve('accounts', id, sameAccount, (a) => ({ ...a, id: uid(), createdAt: a.createdAt || now, appShortcutId: mapShortcut(a.appShortcutId) }));
+    resolve('accounts', id, sameAccount, (a) => {
+      const n = { ...a, id: uid(), createdAt: a.createdAt || now, appShortcutId: mapShortcut(a.appShortcutId) };
+      for (const b of src.balances || []) if (b.accountId === a.id) dest.balances.push({ ...b, id: uid(), accountId: n.id });
+      for (const x of src.incomes || []) if (x.accountId === a.id) dest.incomes.push({ ...x, id: uid(), accountId: n.id });
+      return n;
+    });
   const resolveCard = (id) =>
     resolve('cards', id, sameCard, (c) => ({ ...c, id: uid(), createdAt: c.createdAt || now, accountId: resolveAccount(c.accountId), appShortcutId: mapShortcut(c.appShortcutId) }));
 
@@ -2945,6 +3313,9 @@ function removeTransferred(d, sel) {
     if (sel.accounts.has(y.accountId)) y.accountId = '';
   });
   d.cards.forEach((c) => { if (sel.accounts.has(c.accountId)) c.accountId = ''; });
+  // 移動した口座の残高の記録と入金予定は、口座と一緒に送ったので消す
+  d.balances = d.balances.filter((b) => !sel.accounts.has(b.accountId));
+  d.incomes = d.incomes.filter((x) => !sel.accounts.has(x.accountId));
 }
 
 let transferring = false;
@@ -3276,7 +3647,7 @@ async function uploadDriveBody(pid, body, fileId) {
   return res.json();
 }
 
-const isEmptyData = (d) => !d.costs.length && !d.cards.length && !d.accounts.length;
+const isEmptyData = (d) => !d.costs.length && !d.cards.length && !d.accounts.length && !d.balances.length && !d.incomes.length;
 
 const syncing = {}; // ユーザーごとの、同期中の Promise
 const syncAgain = new Set();
@@ -3482,7 +3853,7 @@ document.addEventListener('click', (e) => {
   let id = el.dataset.id;
   // まとめて表示の一覧から開くときは、そのユーザーのデータに切り替えてから元の id で開く
   const owner = isCombined() ? splitId(id) : null;
-  if (owner && profile(owner.pid) && ['edit-cost', 'edit-card', 'edit-account', 'login-choose'].includes(el.dataset.action)) {
+  if (owner && profile(owner.pid) && ['edit-cost', 'edit-card', 'edit-account', 'login-choose', 'edit-balance', 'edit-income'].includes(el.dataset.action)) {
     useProfileData(owner.pid);
     sheetOwner = owner.pid;
     id = owner.id;
@@ -3490,7 +3861,7 @@ document.addEventListener('click', (e) => {
   const inView = !!el.closest('#view');
   switch (el.dataset.action) {
     case 'add':
-      if (isCombined()) pickUserThen(currentTab === 'wallet' ? '追加' : '支出を追加', TABS[currentTab].add);
+      if (isCombined()) pickUserThen(currentTab === 'costs' ? '支出を追加' : '追加', TABS[currentTab].add);
       else TABS[currentTab].add();
       break;
     case 'close-sheet': closeSheet(); break;
@@ -3510,6 +3881,22 @@ document.addEventListener('click', (e) => {
       { const o = sheetOwner; closeSheet(); sheetOwner = o; }
       openAccountSheet(null);
       break;
+    case 'edit-balance': openBalanceSheet(byId(db.balances, id)); break;
+    case 'edit-income': openIncomeSheet(byId(db.incomes, id)); break;
+    case 'add-balance':
+    case 'add-income': {
+      const open = el.dataset.action === 'add-balance' ? openBalanceSheet : openIncomeSheet;
+      let acc = el.dataset.account || '';
+      if (isCombined() && inView) {
+        const o = splitId(acc);
+        if (o && profile(o.pid)) { useProfileData(o.pid); sheetOwner = o.pid; acc = o.id; open(null, acc); break; }
+        pickUserThen(el.dataset.action === 'add-balance' ? '残高を記録' : '入金予定を追加', () => open(null));
+        break;
+      }
+      { const o = sheetOwner; closeSheet(); sheetOwner = o; }
+      open(null, acc);
+      break;
+    }
     case 'combine-choose': closeSheet(); openCombineSheet(); break;
     case 'add-category': openCategorySheet(null); break;
     case 'edit-shortcut': openShortcutSheet(shortcut(id)); break;
