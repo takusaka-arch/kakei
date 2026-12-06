@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.8.0';
+const APP_VERSION = '2.8.1';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -764,6 +764,8 @@ function render() {
   if (currentTab === 'costs') applyCostSearch();
   document.querySelectorAll('.tabbar button').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === currentTab);
+    if (b.dataset.tab === currentTab) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
   });
 }
 
@@ -771,7 +773,7 @@ function renderCosts() {
   const costs = sortedCosts();
   const fees = feeCosts();
   if (costs.length === 0 && fees.length === 0) {
-    return `<div class="empty"><div class="big">📋</div>支出がありません。<br>右上の＋から、電気代や携帯代などを登録しましょう。</div>`;
+    return `<div class="empty"><div class="big">📋</div>支出がありません。<br>電気代や携帯代などを登録しましょう。<div><button type="button" class="primary-btn" data-action="add">＋ 最初の支出を追加</button></div></div>`;
   }
   const active = costs.filter(isCurrent).concat(fees);
   const irregular = active.filter(isExcluded);
@@ -1506,16 +1508,76 @@ function renderCombinedSettings() {
 
 /* ---------- シート（編集画面） ---------- */
 
+// 閉じたら、開く前に押したボタンへフォーカスを戻す（描き直されていたら同じボタンを探す）
+function restoreSheetFocus() {
+  const r = sheetReturn;
+  sheetReturn = null;
+  if (!r) return;
+  setTimeout(() => {
+    if (!sheetEl.hidden) return;
+    let el = r.el && document.contains(r.el) ? r.el : null;
+    if (!el && r.action) {
+      el = [...document.querySelectorAll(`[data-action="${CSS.escape(r.action)}"]`)].find((x) => (x.dataset.id || '') === (r.id || '')) || null;
+    }
+    if (!el && r.tab) el = document.querySelector(`.tabbar [data-tab="${CSS.escape(r.tab)}"]`);
+    if (el) el.focus({ preventScroll: true });
+  }, 0);
+}
+
+// 入力の誤りを、その欄のすぐ下に出して、その欄へ移動する。target は欄の name か要素。戻り値は false。
+function fieldError(msg, target) {
+  const form = sheetEl.querySelector('form');
+  if (sheetEl.hidden || !form) { alert(msg); return false; }
+  clearFieldError(form);
+  let el = typeof target === 'string' ? form.elements[target] : target || null;
+  if (el && !(el instanceof Element)) el = el[0] || null; // 同じ名前が複数あるとき
+  const box = document.createElement('div');
+  box.className = 'field-error';
+  box.id = 'field-error';
+  box.setAttribute('role', 'alert');
+  box.textContent = msg;
+  if (el) {
+    const details = el.closest('details');
+    if (details) details.open = true;
+    (el.closest('.field') || el).after(box);
+    el.setAttribute('aria-invalid', 'true');
+    el.setAttribute('aria-describedby', 'field-error');
+    el.focus({ preventScroll: true });
+  } else {
+    form.querySelector('.sheet-body').prepend(box);
+  }
+  box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  return false;
+}
+function clearFieldError(form, el) {
+  const box = form.querySelector('#field-error');
+  if (!box) return;
+  const target = form.querySelector('[aria-invalid="true"]');
+  if (el && target && el !== target) return;
+  box.remove();
+  if (target) { target.removeAttribute('aria-invalid'); target.removeAttribute('aria-describedby'); }
+}
+
 const sheetEl = document.getElementById('sheet');
 let sheetSubmit = null;
 let sheetOwner = null; // まとめて表示で編集するとき、どのユーザーのデータか
 
+// 編集画面を開いている間、後ろの画面を操作・読み上げできないようにする
+const BEHIND_SHEET = ['.topbar', '#view', '.tabbar'];
+let sheetReturn = null; // 閉じたときにフォーカスを戻すボタン（描き直されても探せるよう属性も控える）
+
 function openSheet({ title, body, onSubmit, onDelete, deleteLabel, submitLabel = '保存' }) {
+  if (sheetEl.hidden) {
+    const a = document.activeElement;
+    sheetReturn = a && a !== document.body
+      ? { el: a, action: a.dataset?.action, id: a.dataset?.id, tab: a.dataset?.tab }
+      : null;
+  }
   sheetEl.innerHTML = `
     <form class="sheet" novalidate>
       <div class="sheet-head">
         <button type="button" class="text-btn l" data-action="close-sheet">キャンセル</button>
-        <h2>${title}</h2>
+        <h2 id="sheet-title" tabindex="-1">${title}</h2>
         <button type="submit" class="text-btn strong r">${submitLabel}</button>
       </div>
       <div class="sheet-body">
@@ -1525,8 +1587,16 @@ function openSheet({ title, body, onSubmit, onDelete, deleteLabel, submitLabel =
       </div>
     </form>`;
   sheetEl.hidden = false;
+  sheetEl.setAttribute('role', 'dialog');
+  sheetEl.setAttribute('aria-modal', 'true');
+  sheetEl.setAttribute('aria-labelledby', 'sheet-title');
+  BEHIND_SHEET.forEach((sel) => document.querySelector(sel)?.setAttribute('inert', ''));
   document.body.style.overflow = 'hidden';
   const form = sheetEl.querySelector('form');
+  sheetEl.querySelector('#sheet-title').focus({ preventScroll: true });
+  // 入力し直したら、その欄のエラー表示を消す
+  form.addEventListener('input', (e) => clearFieldError(form, e.target));
+  form.addEventListener('change', (e) => clearFieldError(form, e.target));
   sheetSubmit = onSubmit;
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1542,7 +1612,9 @@ function openSheet({ title, body, onSubmit, onDelete, deleteLabel, submitLabel =
 function closeSheet() {
   sheetEl.hidden = true;
   sheetEl.innerHTML = '';
+  BEHIND_SHEET.forEach((sel) => document.querySelector(sel)?.removeAttribute('inert'));
   document.body.style.overflow = '';
+  restoreSheetFocus();
   sheetSubmit = null;
   sheetOwner = null;
   if (conflictResolve) { const r = conflictResolve; conflictResolve = null; r(null); }
@@ -1633,7 +1705,7 @@ function wireAppChoice(form, target) {
     e.stopPropagation();
     const nameEl = form.elements.name || form.elements.bankName;
     const name = nameEl.value.trim();
-    if (!name) { toast(form.elements.name ? 'カード名を入力してください' : '銀行名を入力してください'); nameEl.focus(); return; }
+    if (!name) { fieldError(form.elements.name ? 'カード名を入力してください' : '銀行名を入力してください', nameEl); return; }
     // 名前をコピー（ショートカット名の欄に貼り付けるため）
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(name).catch(() => {});
     // 同じ名前があれば使い回し、なければ登録して選ぶ
@@ -1659,7 +1731,7 @@ function checkAppUrl(raw) {
   const v = String(raw || '').trim();
   if (!v) return '';
   const ok = safeAppUrl(v);
-  if (!ok) { alert('アプリのURLは、App Storeのリンク（https://apps.apple.com/…）か、アプリ専用のURL（xxxx://…）を入力してください'); return null; }
+  if (!ok) { fieldError('アプリのURLは、App Storeのリンク（https://apps.apple.com/…）か、アプリ専用のURL（xxxx://…）を入力してください', 'appUrl'); return null; }
   return ok;
 }
 function searchAppStore(form) {
@@ -1671,7 +1743,7 @@ function checkLoginUrl(raw) {
   const v = String(raw || '').trim();
   if (!v) return '';
   const ok = safeLoginUrl(v);
-  if (!ok) { alert('ログインURLは https:// で始まるアドレスを入力してください'); return null; }
+  if (!ok) { fieldError('ログインURLは https:// で始まるアドレスを入力してください', 'loginUrl'); return null; }
   return ok;
 }
 function noteField(value) {
@@ -1699,13 +1771,13 @@ function readPriceChanges(form, isRange) {
     const amountText = el.querySelector('.pc-amount').value.trim();
     if (!fromYM && amountText === '') continue; // 空の行は無視
     const idx = parseYM(fromYM);
-    if (idx === null) { alert('金額の変更に「いつから」を入れてください'); return false; }
-    if (amountText === '') { alert(`${ymLabel(idx)}からの金額を入れてください`); return false; }
-    if (seen.has(idx)) { alert(`${ymLabel(idx)}からの金額の変更が2つあります。1つにしてください`); return false; }
+    if (idx === null) return fieldError('金額の変更に「いつから」を入れてください', el.querySelector('.pc-from'));
+    if (amountText === '') return fieldError(`${ymLabel(idx)}からの金額を入れてください`, el.querySelector('.pc-amount'));
+    if (seen.has(idx)) return fieldError(`${ymLabel(idx)}からの金額の変更が2つあります。1つにしてください`, el.querySelector('.pc-from'));
     seen.add(idx);
     const amount = Math.max(0, Math.round(Number(amountText) || 0));
     const amountMax = isRange ? Math.max(0, Math.round(Number(el.querySelector('.pc-max').value) || 0)) : 0;
-    if (isRange && amountMax < amount) { alert(`${ymLabel(idx)}からの最大の金額は、最小の金額以上にしてください`); return false; }
+    if (isRange && amountMax < amount) return fieldError(`${ymLabel(idx)}からの最大の金額は、最小の金額以上にしてください`, el.querySelector('.pc-max'));
     list.push({ idx, fromYM, amount, amountMax });
   }
   return list.sort((a, b) => a.idx - b.idx).map(({ idx, ...ch }) => ch);
@@ -1716,6 +1788,8 @@ function openCostSheet(cost) {
   const catOpts = [['', '未分類'], ...sortedCategories().map((x) => [x.id, `${x.icon} ${x.name}`])];
   const accOpts = [['', '未選択'], ...sortedAccounts().map((x) => [x.id, accountName(x)])];
   const cardOpts = [['', '未選択'], ...sortedCards().map((x) => [x.id, x.name])];
+  // 新しく追加するときは、基本の項目だけを見せる。編集で入力済みのものがあれば開いておく。
+  const moreOpen = !!cost && ((c.priceChanges || []).length > 0 || !!c.startYM || !!c.endYM || !c.active || !!String(c.note || '').trim());
 
   const body = `
     ${sectionTitle('基本')}
@@ -1730,7 +1804,7 @@ function openCostSheet(cost) {
       <div class="field" id="max-row"><label for="f-amountMax">最大</label><input id="f-amountMax" name="amountMax" type="number" inputmode="numeric" min="0" step="1" value="${esc(c.isRange ? c.amountMax : '')}" placeholder="0"><span class="unit">円</span></div>
       ${selectField('周期', 'cycle', options(Object.entries(CYCLES).map(([k, v]) => [k, v.label]), c.cycle))}
       <div id="years-row">${selectField('何年ごと', 'years', options(Array.from({ length: 9 }, (_, i) => [i + 2, `${i + 2}年ごと`]), c.years || 5))}</div>
-      <div id="nextyear-row">${selectField('次回の年', 'nextYear', yearOptions(c.nextYear))}<div class="field meta" id="nextyear-hint">新しく始めた支払いなら、下の「開始年月」も入れてください。入れないと、グラフに前回分（推計）も入ります。</div></div>
+      <div id="nextyear-row">${selectField('次回の年', 'nextYear', yearOptions(c.nextYear))}<div class="field meta" id="nextyear-hint">新しく始めた支払いなら、下の「詳しい設定」の「開始年月」も入れてください。入れないと、グラフに前回分（推計）も入ります。</div></div>
       <div id="month-row">
         ${selectField('支払月', 'paymentMonth', options([[0, '未設定'], ...Array.from({ length: 12 }, (_, i) => [i + 1, `${i + 1}月`])], c.paymentMonth || 0))}
         <div class="field meta" id="month-hint"></div>
@@ -1742,12 +1816,6 @@ function openCostSheet(cost) {
       </div>
       <div id="day-row">${selectField('支払日', 'paymentDay', dayOptions(c.paymentDay))}</div>
     </div>
-    ${sectionTitle('金額の変更')}
-    <div class="group">
-      <div id="price-changes">${(c.priceChanges || []).map(priceChangeHtml).join('')}</div>
-      <button type="button" class="row link" id="add-price-change">＋ 金額の変更を追加</button>
-    </div>
-    <p class="footnote">値上がりなどで金額が変わるときに、いつから・いくらを追加します。上の「金額」は、最初の変更より前の金額です。合計は今月の金額、グラフは月ごとにその時点の金額で計算します。</p>
     ${sectionTitle('支払い方法')}
     <div class="group">
       ${selectField('方法', 'method', options(Object.entries(PAYMENT_METHODS).map(([k, v]) => [k, `${v.icon} ${v.label}`]), c.method))}
@@ -1764,6 +1832,14 @@ function openCostSheet(cost) {
         <div class="field stack"><label for="f-detail" id="detail-label">詳細</label><textarea id="f-detail" name="detail" rows="2">${esc(c.detail)}</textarea></div>
       </div>
     </div>
+    <details class="more" id="cost-more"${moreOpen ? ' open' : ''}>
+      <summary class="more-summary"><span>詳しい設定</span><span class="meta">金額の変更・期間・支払い中・メモ</span><span class="chev">›</span></summary>
+    ${sectionTitle('金額の変更')}
+    <div class="group">
+      <div id="price-changes">${(c.priceChanges || []).map(priceChangeHtml).join('')}</div>
+      <button type="button" class="row link" id="add-price-change">＋ 金額の変更を追加</button>
+    </div>
+    <p class="footnote">値上がりなどで金額が変わるときに、いつから・いくらを追加します。上の「金額」は、最初の変更より前の金額です。合計は今月の金額、グラフは月ごとにその時点の金額で計算します。</p>
     ${sectionTitle('期間')}
     <div class="group">
       <div class="field"><label for="f-startYM">開始年月</label><input id="f-startYM" name="startYM" type="month" value="${esc(c.startYM || '')}"></div>
@@ -1775,6 +1851,7 @@ function openCostSheet(cost) {
       <div class="field check"><label for="f-active">支払い中</label><input type="checkbox" id="f-active" name="active" ${c.active ? 'checked' : ''}></div>
       ${noteField(c.note)}
     </div>
+    </details>
     ${cost ? transferButton('costs', cost.id) : ''}`;
 
   const form = openSheet({
@@ -1791,16 +1868,14 @@ function openCostSheet(cost) {
       : null,
     onSubmit: (d, form) => {
       const name = d.name.trim();
-      if (!name) { alert('サービス名を入力してください'); return false; }
+      if (!name) return fieldError('サービス名を入力してください', 'name');
       const startIdx = parseYM(d.startYM);
       const endIdx = parseYM(d.endYM);
       if (startIdx !== null && endIdx !== null && endIdx < startIdx) {
-        alert('終了年月は、開始年月以降にしてください');
-        return false;
+        return fieldError('終了年月は、開始年月以降にしてください', 'endYM');
       }
       if (d.isRange && (Number(d.amountMax) || 0) < (Number(d.amount) || 0)) {
-        alert('最大の金額は、最小の金額以上にしてください');
-        return false;
+        return fieldError('最大の金額は、最小の金額以上にしてください', 'amountMax');
       }
       const changes = readPriceChanges(form, d.isRange);
       if (changes === false) return false;
@@ -1956,7 +2031,7 @@ function openCardSheet(c, { fromFee = false } = {}) {
       : null,
     onSubmit: (d) => {
       const name = d.name.trim();
-      if (!name) { alert('カード名を入力してください'); return false; }
+      if (!name) return fieldError('カード名を入力してください', 'name');
       const loginUrl = checkLoginUrl(d.loginUrl);
       if (loginUrl === null) return false;
       const app = readAppChoice(d);
@@ -2073,7 +2148,7 @@ function openAccountSheet(a) {
       : null,
     onSubmit: (d) => {
       const bankName = d.bankName.trim();
-      if (!bankName) { alert('銀行名を入力してください'); return false; }
+      if (!bankName) return fieldError('銀行名を入力してください', 'bankName');
       const loginUrl = checkLoginUrl(d.loginUrl);
       if (loginUrl === null) return false;
       const app = readAppChoice(d);
@@ -2113,8 +2188,8 @@ function openShortcutSheet(sc) {
       : null,
     onSubmit: (d) => {
       const name = d.name.trim();
-      if (!name) { alert('ショートカットの名前を入力してください'); return false; }
-      if (db.shortcuts.some((y) => y.name === name && y !== sc)) { alert('同じ名前がすでに登録されています'); return false; }
+      if (!name) return fieldError('ショートカットの名前を入力してください', 'name');
+      if (db.shortcuts.some((y) => y.name === name && y !== sc)) return fieldError('同じ名前がすでに登録されています', 'name');
       return save(() => {
         if (sc) sc.name = name;
         else db.shortcuts.push({ id: uid(), name });
@@ -2124,7 +2199,7 @@ function openShortcutSheet(sc) {
   form.querySelector('[data-action="test-shortcut"]').addEventListener('click', (e) => {
     e.stopPropagation();
     const name = form.elements.name.value.trim();
-    if (!name) { toast('名前を入力してください'); return; }
+    if (!name) { fieldError('名前を入力してください', 'name'); return; }
     openUrl(shortcutUrl(name));
   });
 }
@@ -2162,7 +2237,7 @@ function openCategorySheet(cat) {
       : null,
     onSubmit: (d) => {
       const name = d.name.trim();
-      if (!name) { alert('カテゴリー名を入力してください'); return false; }
+      if (!name) return fieldError('カテゴリー名を入力してください', 'name');
       const custom = firstGrapheme((d.customIcon || '').trim());
       if (custom) icon = custom;
       return save(() => {
@@ -2306,7 +2381,7 @@ function openCombineSheet() {
       <p class="footnote">選んだユーザーの支出・カード・口座を1つの画面に並べます。どのユーザーのものかは、名前の前の色の丸（名前の1文字目）でわかります。色は「設定」のユーザーの編集で変えられます。<br>Googleと連携しているユーザーは、表示するときにGoogleドライブから最新を読み込みます。</p>`,
     onSubmit: (d) => {
       const pids = profiles.list.map((p) => p.id).filter((pid) => d[`u-${pid}`]);
-      if (pids.length < 2) { alert('2人以上選んでください'); return false; }
+      if (pids.length < 2) return fieldError('2人以上選んでください');
       showCombined(pids);
     },
   });
@@ -2400,8 +2475,8 @@ function openProfileSheet(p) {
         : null,
     onSubmit: (d) => {
       const name = d.name.trim();
-      if (!name) { alert('名前を入力してください'); return false; }
-      if (profiles.list.some((x) => x.name === name && x !== p)) { alert('同じ名前のユーザーがすでにいます'); return false; }
+      if (!name) return fieldError('名前を入力してください', 'name');
+      if (profiles.list.some((x) => x.name === name && x !== p)) return fieldError('同じ名前のユーザーがすでにいます', 'name');
       const color = USER_COLORS[d.color] ? d.color : '';
       if (p) {
         p.name = name;
@@ -2573,7 +2648,7 @@ function openTransferSheet(pre = {}) {
     onSubmit: (d, f) => {
       const sel = readSel(f);
       const n = sel.costs.size + sel.cards.size + sel.accounts.size;
-      if (!n) { alert('コピー・移動するものを選んでください'); return false; }
+      if (!n) return fieldError('コピー・移動するものを選んでください');
       const to = profile(d.to);
       if (!to) return false;
       if (d.mode === 'move' && !confirm(`選んだ ${n}件 を「${to.name}」へ移動します。\n「${currentProfile().name}」からは消えます。よろしいですか？`)) return false;

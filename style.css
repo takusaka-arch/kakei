@@ -331,3 +331,35 @@ label.row.pick input[type=checkbox] { flex: 0 0 auto; width: 22px; height: 22px;
 /* 支出一覧の名前検索 */
 .search-box { margin: 14px 0 0; }
 .search-box input { width: 100%; box-sizing: border-box; font-size: 16px; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card, transparent); color: var(--text); }
+
+/* タップしやすさ（見た目はそのままで、押せる範囲を44px以上に） */
+.icon-btn { min-width: 44px; min-height: 44px; }
+.profile-btn { padding: 13px 0; margin: -13px 0; }
+.small-btn, .text-btn, .login-btn { position: relative; }
+.small-btn::after, .text-btn::after, .login-btn::after {
+  content: ''; position: absolute; left: 50%; top: 50%;
+  width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%);
+}
+.primary-btn {
+  margin-top: 16px; min-height: 48px; padding: 12px 24px; border: 0; border-radius: 12px;
+  background: var(--accent); color: #fff; font-size: 17px; font-weight: 600; cursor: pointer;
+}
+.primary-btn:active { opacity: 0.7; }
+
+/* 支出の「詳しい設定」（折りたたみ） */
+details.more { margin-top: 24px; }
+.more-summary {
+  display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 11px 14px;
+  background: var(--card); border-radius: 12px; font-size: 16px;
+}
+.more-summary .meta { flex: 1; text-align: right; font-size: 13px; }
+details.more[open] > .more-summary { margin-bottom: 4px; }
+
+/* 入力の誤り */
+.field-error { color: var(--danger); font-size: 14px; line-height: 1.5; padding: 6px 14px 10px; }
+.sheet-body > .field-error { padding: 12px 0 0; }
+[aria-invalid="true"] { outline: 2px solid var(--danger); outline-offset: 2px; border-radius: 4px; }
+
+/* キーボード操作のときの目印・見出しへの移動時は枠を出さない */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#sheet-title:focus { outline: none; }
