@@ -311,3 +311,23 @@ label.row.pick input[type=checkbox] { flex: 0 0 auto; width: 22px; height: 22px;
 .period-row select { flex: 1; min-width: 0; font-size: 16px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card, transparent); color: var(--text); }
 .period-row .small-btn { flex: 1; padding: 8px 10px; }
 .small-btn.primary { background: var(--accent, var(--bar-now)); color: #fff; border-color: transparent; }
+
+/* グラフの推計分（月割り・積立・前回分）はしま模様 */
+.chart .est-bg.now { fill: var(--bar-now); fill-opacity: 0.3; }
+.chart .est-bg.future { fill: var(--bar-future); fill-opacity: 0.3; }
+.chart .est-bg.past { fill: var(--bar-past); fill-opacity: 0.3; }
+.chart .est-line.now { fill: var(--bar-now); }
+.chart .est-line.future { fill: var(--bar-future); }
+.chart .est-line.past { fill: var(--bar-past); }
+.chart .bar.est.now { fill: url(#est-now); }
+.chart .bar.est.future { fill: url(#est-future); }
+.chart .bar.est.past { fill: url(#est-past); }
+.legend .sw.est { background: repeating-linear-gradient(45deg, var(--bar-future) 0 2px, color-mix(in srgb, var(--bar-future) 30%, transparent) 2px 4px); }
+
+/* 支払い方法別の「月あたり／来月の引き落とし」切り替え */
+.mode-switch { margin-bottom: 10px; }
+.mode-switch .small-btn { flex: 1; padding: 8px 10px; }
+
+/* 支出一覧の名前検索 */
+.search-box { margin: 14px 0 0; }
+.search-box input { width: 100%; box-sizing: border-box; font-size: 16px; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card, transparent); color: var(--text); }
