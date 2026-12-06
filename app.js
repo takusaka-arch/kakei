@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.7.0';
+const APP_VERSION = '2.7.1';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -141,27 +141,184 @@ function userMark(pid) {
 const combinedPids = () => (Array.isArray(profiles.combined) ? profiles.combined.filter((pid) => profile(pid)) : []);
 const isCombined = () => combinedPids().length >= 2;
 
-function loadData(pid = profiles.current) {
+// 端末に保存されているそのユーザーのデータを読む。
+// 無ければ null。壊れていて読めなければ、上書きせずに控えを残して undefined。
+function readStoredData(pid) {
+  const raw = localStorage.getItem(dataKey(pid));
+  if (!raw) return null;
   try {
-    const raw = localStorage.getItem(dataKey(pid));
-    if (raw) return normalize(JSON.parse(raw));
+    return normalize(JSON.parse(raw));
   } catch (e) {
     console.error(e);
+    rescueBrokenData(pid, raw);
+    return undefined;
   }
+}
+
+function loadData(pid = profiles.current) {
+  const d = readStoredData(pid);
+  if (d) return d;
   const fresh = emptyData();
-  localStorage.setItem(dataKey(pid), JSON.stringify(fresh));
+  if (d === null) localStorage.setItem(dataKey(pid), JSON.stringify(fresh));
   return fresh;
 }
 
+/* ---------- 読めなかったデータ ---------- */
+
+// 読めなかったデータの控えは「kakei-broken:元のキー:時刻」に残す
+const BROKEN_PREFIX = 'kakei-broken:';
+// 読めず、控えも取れなかった（容量不足など）ユーザー。元のデータを守るため、保存と同期を止める。
+const brokenPids = new Set();
+const brokenNoticePids = [];
+
+function rescueBrokenData(pid, raw) {
+  if (brokenPids.has(pid)) return;
+  try {
+    localStorage.setItem(`${BROKEN_PREFIX}${dataKey(pid)}:${Date.now()}`, raw);
+    // 控えが取れたので、元の場所は空のデータで始め直す
+    localStorage.setItem(dataKey(pid), JSON.stringify(emptyData()));
+  } catch (e) {
+    console.warn('rescue:', e);
+    brokenPids.add(pid);
+  }
+  // 空のデータをGoogleドライブへ送らず、次の同期でドライブのデータを取り込むようにする
+  try {
+    setSyncMeta(pid, { syncedAt: null, remoteModified: null });
+  } catch (e) {
+    console.warn('rescue sync:', e);
+  }
+  if (!brokenNoticePids.includes(pid)) {
+    brokenNoticePids.push(pid);
+    setTimeout(showBrokenNotice, 0);
+  }
+}
+
+// 保存の入口。読めない状態のユーザーには書き込まない（元のデータが消えないように）。
+function writeData(pid, d) {
+  if (brokenPids.has(pid)) throw new Error('このユーザーのデータが読めない状態のため、保存を止めています。設定タブの「読めなかったデータ」から対応してください。');
+  localStorage.setItem(dataKey(pid), JSON.stringify(d));
+}
+
+// 読めなかったデータの一覧（控え、と控えが取れずに元の場所に残っているもの）
+function brokenEntries() {
+  const list = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key || !key.startsWith(BROKEN_PREFIX)) continue;
+    const rest = key.slice(BROKEN_PREFIX.length);
+    const cut = rest.lastIndexOf(':');
+    const orig = rest.slice(0, cut);
+    const pid = orig === STORAGE_KEY ? 'self' : orig.slice(STORAGE_KEY.length + 1);
+    list.push({ key, pid, at: Number(rest.slice(cut + 1)) || 0 });
+  }
+  for (const pid of brokenPids) list.push({ key: dataKey(pid), pid, at: Date.now(), inPlace: true });
+  return list.sort((a, b) => b.at - a.at);
+}
+
+function brokenLabel(e) {
+  const p = profile(e.pid);
+  return `${p ? p.name : '削除したユーザー'}・${new Date(e.at).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
+}
+
+function exportBroken(e) {
+  const raw = localStorage.getItem(e.key);
+  if (raw === null) return;
+  const name = (profile(e.pid)?.name || 'user').replace(/[\\/:*?"<>|\s]/g, '_');
+  shareOrDownload(new Blob([raw], { type: 'text/plain' }), `kakei-broken-${name}-${new Date(e.at).toISOString().slice(0, 10)}.txt`);
+}
+
+// 起動時などに、読めなかったデータがあったことを知らせる
+function showBrokenNotice() {
+  if (!brokenNoticePids.length) return;
+  const pids = brokenNoticePids.splice(0);
+  const names = pids.map((pid) => `「${profile(pid)?.name || pid}」`).join('');
+  const stuck = pids.some((pid) => brokenPids.has(pid));
+  const google = pids.some((pid) => profile(pid)?.google);
+  const text = `${names}のデータが壊れていて読み込めませんでした。` +
+    (stuck
+      ? '\nこのiPhoneの空き容量が足りず控えを取れなかったため、元のデータを残したまま、保存と同期を止めています。設定タブの「読めなかったデータ」で書き出してから「控えをすべて削除」を押すと、再開できます。'
+      : '\n消さずに控えを残し、空のデータで始め直しました。控えは設定タブの「読めなかったデータ」から書き出せます。') +
+    (google ? '\nGoogleと連携しているユーザーは、同期するとGoogleドライブのデータが戻ります。' : '\n書き出しておいたバックアップがあれば、設定タブの「データを読み込む」で戻せます。');
+  if (!sheetEl.hidden) { alert(text); return; }
+  openSheet({
+    title: '読めないデータがありました',
+    submitLabel: '閉じる',
+    body: `<p class="footnote" style="margin-top:16px;white-space:pre-line">${esc(text)}</p>
+      <div class="group"><button type="button" class="row link" data-action="broken-data">読めなかったデータを見る</button></div>`,
+    onSubmit: () => {},
+  });
+}
+
+function openBrokenSheet() {
+  const list = brokenEntries();
+  const form = openSheet({
+    title: '読めなかったデータ',
+    submitLabel: '閉じる',
+    body: `<p class="footnote" style="margin-top:16px">壊れていて読み込めなかったデータの控えです。書き出したファイルは、修理の手がかりとして残しておけます（このアプリで読み込むことはできません）。</p>
+      <div class="group">${list.length
+        ? list.map((e, i) => `<div class="row"><div class="main">${esc(brokenLabel(e))}${e.inPlace ? '<div class="meta warn">保存と同期を止めています</div>' : ''}</div><button type="button" class="small-btn" data-broken="${i}">書き出す</button></div>`).join('')
+        : '<div class="row muted">ありません</div>'}</div>`,
+    onSubmit: () => {},
+    onDelete: list.length
+      ? () => {
+          if (!confirm('読めなかったデータの控えをすべて削除しますか？\nこの操作は取り消せません。')) return false;
+          for (const e of list) {
+            localStorage.removeItem(e.key);
+            if (e.inPlace) brokenPids.delete(e.pid);
+          }
+          if (list.some((e) => e.inPlace)) db = loadData();
+          render();
+          if (list.some((e) => e.inPlace)) syncAll();
+          return true;
+        }
+      : null,
+    deleteLabel: '控えをすべて削除',
+  });
+  form.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-broken]');
+    if (b) exportBroken(list[Number(b.dataset.broken)]);
+  });
+}
+
+// 読み込んだデータ（端末・Googleドライブ・バックアップファイル）を、決まった形にそろえる。
+// 画面に出すidや絵文字に、変な文字（HTMLのタグなど）が入っていないかもここで確かめる。
+const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const cleanId = (v) => (typeof v === 'string' && ID_PATTERN.test(v) ? v : '');
+function cleanIcon(v) {
+  const icon = firstGrapheme(typeof v === 'string' ? v.trim() : '');
+  return icon && !/[<>&"'`\s]/.test(icon) ? icon : '📦';
+}
+
 function normalize(d) {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('データの形式が違います');
+  const rows = (list) => (Array.isArray(list) ? list.filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : []);
+  const ids = new Set();
+  // id が無い・おかしい・重複しているものは新しい id にする
+  const withId = (x) => {
+    let id = cleanId(x.id);
+    if (!id || ids.has(id)) id = uid();
+    ids.add(id);
+    return { ...x, id };
+  };
+  const refs = (x, keys) => {
+    for (const k of keys) if (k in x) x[k] = cleanId(x[k]);
+    return x;
+  };
+  const ym = (v) => (validYM(v) ? v : '');
   return {
     version: 1,
     updatedAt: Number(d.updatedAt) || 0, // 最後に変更した時刻（Googleドライブとの比べ合わせに使う）
-    categories: Array.isArray(d.categories) ? d.categories : [],
-    accounts: Array.isArray(d.accounts) ? d.accounts : [],
-    cards: Array.isArray(d.cards) ? d.cards : [],
-    costs: Array.isArray(d.costs) ? d.costs : [],
-    shortcuts: Array.isArray(d.shortcuts) ? d.shortcuts : [],
+    categories: rows(d.categories).map(withId).map((x) => ({ ...x, icon: cleanIcon(x.icon) })),
+    accounts: rows(d.accounts).map(withId).map((x) => refs(x, ['appShortcutId'])),
+    cards: rows(d.cards).map(withId).map((x) => refs(x, ['accountId', 'appShortcutId'])),
+    costs: rows(d.costs).map(withId).map((x) => {
+      refs(x, ['categoryId', 'accountId', 'cardId']);
+      if ('startYM' in x) x.startYM = ym(x.startYM);
+      if ('endYM' in x) x.endYM = ym(x.endYM);
+      if ('priceChanges' in x) x.priceChanges = rows(x.priceChanges).filter((ch) => validYM(ch.fromYM)).map((ch) => ({ ...ch }));
+      return x;
+    }),
+    shortcuts: rows(d.shortcuts).map(withId),
   };
 }
 
@@ -176,7 +333,7 @@ function save(change) {
   change();
   db.updatedAt = Math.max(Date.now(), previousUpdatedAt + 1);
   try {
-    localStorage.setItem(dataKey(profiles.current), JSON.stringify(db));
+    writeData(profiles.current, db);
   } catch (e) {
     db = previous;
     for (const [key, rows] of undo) {
@@ -189,7 +346,7 @@ function save(change) {
     }
     db.updatedAt = previousUpdatedAt;
     console.warn('local save:', e);
-    alert('この端末に保存できませんでした。時間をおいてもう一度お試しください。');
+    alert(brokenPids.has(profiles.current) ? e.message : 'この端末に保存できませんでした。時間をおいてもう一度お試しください。');
     return false;
   }
   schedulePush();
@@ -210,10 +367,12 @@ const sortedCards = () => [...db.cards].sort((a, b) => a.name.localeCompare(b.na
 const sortedCosts = () => [...db.costs].sort((a, b) => a.name.localeCompare(b.name, 'ja'));
 // 年月は「月の通し番号」（年×12＋月−1）で扱う
 const ymIndex = (y, m) => y * 12 + (m - 1);
-const parseYM = (str) => {
-  const m = /^(\d{4})-(\d{1,2})$/.exec(str || '');
-  return m ? ymIndex(Number(m[1]), Number(m[2])) : null;
-};
+// 「2026-4」「2026-04」の形で、月が1〜12のものだけ受け付ける（「2026-13」などは無効）
+function validYM(str) {
+  const m = /^(\d{4})-(\d{1,2})$/.exec(typeof str === 'string' ? str : '');
+  return !!m && Number(m[2]) >= 1 && Number(m[2]) <= 12;
+}
+const parseYM = (str) => (validYM(str) ? ymIndex(Number(str.slice(0, 4)), Number(str.slice(5))) : null);
 const ymYear = (idx) => Math.floor(idx / 12);
 const ymMonth = (idx) => (idx % 12) + 1;
 const ymLabel = (idx) => `${ymYear(idx)}年${ymMonth(idx)}月`;
@@ -392,7 +551,7 @@ function openLinkAttrs(href) {
 function loginLink(x, kind) {
   const web = safeLoginUrl(x.loginUrl);
   const app = appHref(x);
-  if (web && app) return `<button type="button" class="login-btn" data-action="login-choose" data-kind="${kind}" data-id="${x.id}">ログイン ↗</button>`;
+  if (web && app) return `<button type="button" class="login-btn" data-action="login-choose" data-kind="${kind}" data-id="${esc(x.id)}">ログイン ↗</button>`;
   if (web) return `<a class="login-btn" ${openLinkAttrs(web)}>ログイン ↗</a>`;
   if (app) return `<a class="login-btn" ${openLinkAttrs(app)}>アプリ ↗</a>`;
   return '';
@@ -505,7 +664,7 @@ function costRow(cost, { showCategory = false, child = false } = {}) {
       ? `<div class="meta price-next">${ymLabel(next.idx)}から ${yenRange(priceRange(cost, next.change))}</div>`
       : '';
   return `
-    <button class="row${isCurrent(cost) ? '' : ' inactive'}${child ? ' child' : ''}" data-action="${cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${cost.feeOfCard || cost.id}"${cost.feeOfCard ? ' data-from="fee"' : ''}>
+    <button class="row${isCurrent(cost) ? '' : ' inactive'}${child ? ' child' : ''}" data-action="${cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${esc(cost.feeOfCard || cost.id)}"${cost.feeOfCard ? ' data-from="fee"' : ''}>
       <div class="main">
         <div class="name">${markOf(cost)}${esc(cost.name)}</div>
         <div class="meta">${methodIcon(cost)} ${esc(paymentSummary(cost))}${showCategory && cat ? ` ・ ${esc(cat.name)}` : ''}</div>
@@ -625,7 +784,7 @@ function renderCosts() {
   for (const cat of sortedCategories()) {
     const key = combined ? trimmed(cat.name) : cat.id;
     if (!byName.has(key)) {
-      const g = { title: `${cat.icon} ${esc(cat.name)}`, ids: new Set(), items: [] };
+      const g = { title: `${esc(cat.icon)} ${esc(cat.name)}`, ids: new Set(), items: [] };
       byName.set(key, g);
       groups.push(g);
     }
@@ -943,7 +1102,7 @@ function renderChart() {
     if (it.spread) notes.push('支払月未設定（月割り）');
     if (it.reserve) notes.push('不定期・毎月積立');
     html += `
-      <button class="row" data-action="${it.cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${it.cost.feeOfCard || it.cost.id}"${it.cost.feeOfCard ? ' data-from="fee"' : ''}>
+      <button class="row" data-action="${it.cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${esc(it.cost.feeOfCard || it.cost.id)}"${it.cost.feeOfCard ? ' data-from="fee"' : ''}>
         <div class="main">
           <div class="name">${markOf(it.cost)}${esc(it.cost.name)}</div>
           <div class="meta${it.spread ? ' warn' : ''}">${methodIcon(it.cost)} ${notes.join(' ・ ')}</div>
@@ -1042,7 +1201,7 @@ function renderWallet() {
     const sub = [c.brand, c.last4 ? `末尾 ${c.last4}` : ''].filter(Boolean).join(' ・ ');
     html += `
       <div class="row wallet-row">
-        <button class="wallet-main" data-action="edit-card" data-id="${c.id}">
+        <button class="wallet-main" data-action="edit-card" data-id="${esc(c.id)}">
           ${cardFaceHtml(c)}
           <div class="main">
             <div class="name">${markOf(c)}${esc(c.name)}${sub ? ` <span class="meta">${esc(sub)}</span>` : ''}</div>
@@ -1064,7 +1223,7 @@ function renderWallet() {
     const directCount = db.costs.filter((x) => x.method === 'bankDebit' && x.accountId === a.id).length;
     html += `
       <div class="row wallet-row">
-        <button class="wallet-main" data-action="edit-account" data-id="${a.id}">
+        <button class="wallet-main" data-action="edit-account" data-id="${esc(a.id)}">
           <span class="emoji">🏦</span>
           <div class="main">
             <div class="name">${markOf(a)}${esc(accountName(a))} <span class="meta">${ACCOUNT_TYPES[a.type] || ''}</span></div>
@@ -1087,7 +1246,7 @@ function renderSettings() {
   html += '<div class="group">';
   for (const p of profiles.list) {
     const cur = p.id === profiles.current;
-    html += `<button class="row" data-action="edit-profile" data-id="${p.id}">
+    html += `<button class="row" data-action="edit-profile" data-id="${esc(p.id)}">
       <span class="emoji">${userMark(p.id)}</span>
       <div class="main"><div class="name">${esc(p.name)}${cur ? ' <span class="meta">（表示中）</span>' : ''}</div><div class="meta">${p.google ? `${encConfig(p.id) ? '🔒' : '🔗'} ${esc(p.google.email)}` : 'Google未連携（このiPhoneだけに保存）'}</div></div>
       ${cur && p.google ? `<div class="right meta">${esc(syncStatusText(p.id))}</div>` : ''}
@@ -1107,10 +1266,10 @@ function renderSettings() {
     const count = db.costs.filter((x) => x.categoryId === c.id).length;
     html += `
       <div class="row">
-        <span class="emoji">${c.icon}</span>
-        <button class="main text-btn" style="color:inherit;text-align:left" data-action="edit-category" data-id="${c.id}">${esc(c.name)} <span class="meta">${count}件</span></button>
-        <button class="small-btn" data-action="move-category" data-id="${c.id}" data-dir="-1" ${i === 0 ? 'disabled' : ''} aria-label="上へ">↑</button>
-        <button class="small-btn" data-action="move-category" data-id="${c.id}" data-dir="1" ${i === cats.length - 1 ? 'disabled' : ''} aria-label="下へ">↓</button>
+        <span class="emoji">${esc(c.icon)}</span>
+        <button class="main text-btn" style="color:inherit;text-align:left" data-action="edit-category" data-id="${esc(c.id)}">${esc(c.name)} <span class="meta">${count}件</span></button>
+        <button class="small-btn" data-action="move-category" data-id="${esc(c.id)}" data-dir="-1" ${i === 0 ? 'disabled' : ''} aria-label="上へ">↑</button>
+        <button class="small-btn" data-action="move-category" data-id="${esc(c.id)}" data-dir="1" ${i === cats.length - 1 ? 'disabled' : ''} aria-label="下へ">↓</button>
       </div>`;
   });
   html += `<button class="row link" data-action="add-category">＋ カテゴリーを追加</button></div>`;
@@ -1120,7 +1279,7 @@ function renderSettings() {
   html += '<div class="group">';
   for (const sc of sortedShortcuts()) {
     const n = [...db.cards, ...db.accounts].filter((x) => x.appShortcutId === sc.id).length;
-    html += `<button class="row" data-action="edit-shortcut" data-id="${sc.id}"><span class="emoji">⚡️</span><div class="main">${esc(sc.name)}</div><div class="right meta">${n ? `${n}件で使用` : '未使用'}</div></button>`;
+    html += `<button class="row" data-action="edit-shortcut" data-id="${esc(sc.id)}"><span class="emoji">⚡️</span><div class="main">${esc(sc.name)}</div><div class="right meta">${n ? `${n}件で使用` : '未使用'}</div></button>`;
   }
   html += `<button class="row link" data-action="add-shortcut">＋ ショートカット名を追加</button>
     <a class="row link link-row" href="shortcuts://">「ショートカット」アプリを開く</a></div>`;
@@ -1131,6 +1290,7 @@ function renderSettings() {
     <div class="group">
       <button class="row" data-action="export"><div class="main">データを書き出す</div><div class="right meta">JSONファイル</div></button>
       <button class="row" data-action="import"><div class="main">データを読み込む</div><div class="right meta">今のデータは置き換わります</div></button>
+      ${brokenEntries().length ? `<button class="row" data-action="broken-data"><div class="main">⚠️ 読めなかったデータ</div><div class="right meta">${brokenEntries().length}件</div></button>` : ''}
     </div>
     <p class="footnote">今のユーザー（${esc(currentProfile().name)}）のデータを書き出し・読み込みします。Googleと連携していないユーザーのデータは、このiPhoneのブラウザの中だけに保存されます。機種変更やSafariのデータ削除に備えて、ときどき書き出してファイルアプリやiCloud Driveに保存しておくと安心です。</p>
     <input type="file" id="import-file" accept="application/json,.json" hidden>`;
@@ -1152,7 +1312,7 @@ function renderCombinedSettings() {
   html += sectionTitle('ユーザーとGoogle連携');
   html += '<div class="group">';
   for (const p of profiles.list) {
-    html += `<button class="row" data-action="edit-profile" data-id="${p.id}">
+    html += `<button class="row" data-action="edit-profile" data-id="${esc(p.id)}">
       <span class="emoji">${userMark(p.id)}</span>
       <div class="main"><div class="name">${esc(p.name)}</div><div class="meta">${p.google ? `${encConfig(p.id) ? '🔒' : '🔗'} ${esc(p.google.email)}` : 'Google未連携（このiPhoneだけに保存）'}</div></div>
       ${p.google ? `<div class="right meta">${esc(syncStatusText(p.id))}</div>` : ''}
@@ -1893,7 +2053,7 @@ function openProfileSwitcher() {
     <div class="group" style="margin-top:16px">
       ${profiles.list
         .map(
-          (p) => `<button type="button" class="row" data-action="switch-to" data-id="${p.id}">
+          (p) => `<button type="button" class="row" data-action="switch-to" data-id="${esc(p.id)}">
             <span class="emoji">${!combined && p.id === profiles.current ? '✓' : ''}</span>
             <div class="main"><div class="name">${userMark(p.id)}${esc(p.name)}</div><div class="meta">${p.google ? esc(p.google.email) : 'Google未連携'}</div></div>
           </button>`
@@ -1986,7 +2146,7 @@ function pickUserThen(title, fn) {
       <p class="footnote" style="margin-top:16px">どのユーザーに追加しますか？</p>
       <div class="group">
         ${combinedPids()
-          .map((pid) => `<button type="button" class="row" data-pick="${pid}"><div class="main"><div class="name">${userMark(pid)}${esc(profile(pid).name)}</div></div><span class="chev">›</span></button>`)
+          .map((pid) => `<button type="button" class="row" data-pick="${esc(pid)}"><div class="main"><div class="name">${userMark(pid)}${esc(profile(pid).name)}</div></div><span class="chev">›</span></button>`)
           .join('')}
       </div>`,
     onSubmit: () => {},
@@ -2011,14 +2171,14 @@ function openProfileSheet(p) {
       google += `<div class="group">
           <div class="row"><span class="emoji">🔗</span><div class="main"><div class="name">${esc(p.google.email)}</div>
             ${isCur ? `<div class="meta">${esc(syncStatusText(p.id))}</div>` : ''}</div></div>
-          ${isCur ? `<button type="button" class="row link" data-action="sync-now" data-id="${p.id}">今すぐ同期</button>` : ''}
-          <button type="button" class="row link" data-action="google-connect" data-id="${p.id}">${isCur && tokenFor(p.id) ? 'Googleに接続し直す' : 'Googleに再接続'}</button>
-          <button type="button" class="row link" style="color:var(--danger)" data-action="google-unlink" data-id="${p.id}">連携を解除</button>
+          ${isCur ? `<button type="button" class="row link" data-action="sync-now" data-id="${esc(p.id)}">今すぐ同期</button>` : ''}
+          <button type="button" class="row link" data-action="google-connect" data-id="${esc(p.id)}">${isCur && tokenFor(p.id) ? 'Googleに接続し直す' : 'Googleに再接続'}</button>
+          <button type="button" class="row link" style="color:var(--danger)" data-action="google-unlink" data-id="${esc(p.id)}">連携を解除</button>
         </div>
         <p class="footnote">データは ${esc(p.google.email)} のGoogleドライブの「アプリ専用の場所」に保存されます（ドライブの一覧には表示されず、このアプリ以外からは見えません）。</p>`;
     } else {
       google += `<div class="group">
-          <button type="button" class="row link" data-action="google-connect" data-id="${p.id}">Googleアカウントと連携</button>
+          <button type="button" class="row link" data-action="google-connect" data-id="${esc(p.id)}">Googleアカウントと連携</button>
         </div>
         <p class="footnote">連携すると、このユーザーのデータを選んだGoogleアカウントのドライブへ自動で保存し、ほかの端末やブラウザでも同じデータを使えます。ユーザーごとに別のGoogleアカウントを選んでください。</p>`;
     }
@@ -2107,18 +2267,12 @@ const XFER_KINDS = { costs: '支出', cards: 'カード', accounts: '口座' };
 
 function transferButton(kind, id) {
   if (!otherProfiles().length) return '';
-  return `<div class="group" style="margin-top:24px"><button type="button" class="row link" data-action="transfer" data-kind="${kind}" data-id="${id}">⇄ 他のユーザーへコピー・移動</button></div>`;
+  return `<div class="group" style="margin-top:24px"><button type="button" class="row link" data-action="transfer" data-kind="${kind}" data-id="${esc(id)}">⇄ 他のユーザーへコピー・移動</button></div>`;
 }
 
 // 端末に保存されているそのユーザーのデータを、書き込まずに読む
 function peekData(pid) {
-  try {
-    const raw = localStorage.getItem(dataKey(pid));
-    if (raw) return normalize(JSON.parse(raw));
-  } catch (e) {
-    console.error(e);
-  }
-  return emptyData();
+  return readStoredData(pid) || emptyData();
 }
 
 // 移動するときに一緒に動かしたいもの（カード→その支出、口座→そのカードと支出）
@@ -2180,7 +2334,7 @@ function openTransferSheet(pre = {}) {
 
   const costs = sortedCosts().map((x) => {
     const cat = category(x.categoryId);
-    return pick('costs', x.id, `<div class="name">${esc(x.name)}</div><div class="meta">${cat ? `${cat.icon} ${esc(cat.name)} ・ ` : ''}${methodIcon(x)} ${esc(paymentSummary(x))}</div>`, `<div class="amount">${costAmount(x)}</div>`);
+    return pick('costs', x.id, `<div class="name">${esc(x.name)}</div><div class="meta">${cat ? `${esc(cat.icon)} ${esc(cat.name)} ・ ` : ''}${methodIcon(x)} ${esc(paymentSummary(x))}</div>`, `<div class="amount">${costAmount(x)}</div>`);
   });
   const cards = sortedCards().map((c) => {
     const a = account(c.accountId);
@@ -2440,7 +2594,7 @@ async function runTransfer({ toPid, mode, sel, choices }) {
     } else {
       count = applyTransfer(dest, src, sel, choices);
       dest.updatedAt = Math.max(Date.now(), dest.updatedAt + 1);
-      localStorage.setItem(dataKey(toPid), JSON.stringify(dest));
+      writeData(toPid, dest);
     }
 
     if (drive) {
@@ -2463,7 +2617,7 @@ async function runTransfer({ toPid, mode, sel, choices }) {
         const d = peekData(srcPid);
         removeTransferred(d, sel);
         d.updatedAt = Math.max(Date.now(), d.updatedAt + 1);
-        localStorage.setItem(dataKey(srcPid), JSON.stringify(d));
+        writeData(srcPid, d);
       }
     }
     render();
@@ -2479,7 +2633,9 @@ async function runTransfer({ toPid, mode, sel, choices }) {
 
 const DRIVE_FILE = 'kakei-data.json';
 const OAUTH_KEY = 'kakei-oauth';
-const syncKey = (pid) => `kakei-sync:${pid}`;
+function syncKey(pid) {
+  return `kakei-sync:${pid}`;
+}
 
 function syncMeta(pid = profiles.current) {
   try {
@@ -2745,7 +2901,7 @@ async function flushSync() {
 
 // そのユーザーのデータを置き換える（今開いているユーザーなら db も）
 function storeData(pid, d) {
-  localStorage.setItem(dataKey(pid), JSON.stringify(d));
+  writeData(pid, d);
   if (pid === profiles.current) db = d;
 }
 
@@ -2753,6 +2909,7 @@ function storeData(pid, d) {
 async function syncNow({ force = false, pid = profiles.current } = {}) {
   const p = profile(pid);
   if (!p || !p.google || !GOOGLE_CLIENT_ID) return;
+  if (brokenPids.has(pid)) { setSync(pid, 'error', 'この端末のデータが読めないため同期を止めています'); return; }
   if (syncing[pid]) { syncAgain.add(pid); return syncing[pid]; }
   // 編集画面を開いている間はデータを入れ替えない（閉じたら同期する）
   if (!force && !sheetEl.hidden) { syncDeferred = true; return; }
@@ -2858,8 +3015,12 @@ function chooseConflict(pid, remote) {
 async function exportData() {
   const date = new Date().toISOString().slice(0, 10);
   const fileName = `kakei-backup-${currentProfile().name.replace(/[\\/:*?"<>|\s]/g, '_')}-${date}.json`;
-  const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
-  const file = new File([blob], fileName, { type: 'application/json' });
+  await shareOrDownload(new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' }), fileName);
+}
+
+// iPhoneでは共有シート（「ファイルに保存」など）、それ以外はダウンロード
+async function shareOrDownload(blob, fileName) {
+  const file = new File([blob], fileName, { type: blob.type });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try {
       await navigator.share({ files: [file], title: fileName });
@@ -2958,6 +3119,7 @@ document.addEventListener('click', (e) => {
     case 'period-reset': chartView = null; chartDraft = null; render(); break;
     case 'move-category': moveCategory(id, Number(el.dataset.dir)); break;
     case 'export': exportData(); break;
+    case 'broken-data': openBrokenSheet(); break;
     case 'import': document.getElementById('import-file').click(); break;
     case 'switch-profile': openProfileSwitcher(); break;
     case 'switch-to': closeSheet(); switchProfile(id); break;
