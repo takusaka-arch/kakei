@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.7.2';
+const APP_VERSION = '2.8.0';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -680,7 +680,7 @@ function costRow(cost, { showCategory = false, child = false } = {}) {
       ? `<div class="meta price-next">${ymLabel(next.idx)}から ${yenRange(priceRange(cost, next.change))}</div>`
       : '';
   return `
-    <button class="row${isCurrent(cost) ? '' : ' inactive'}${child ? ' child' : ''}" data-action="${cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${esc(cost.feeOfCard || cost.id)}"${cost.feeOfCard ? ' data-from="fee"' : ''}>
+    <button class="row${isCurrent(cost) ? '' : ' inactive'}${child ? ' child' : ''}" data-search="${esc(searchKey(cost.name))}" data-action="${cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${esc(cost.feeOfCard || cost.id)}"${cost.feeOfCard ? ' data-from="fee"' : ''}>
       <div class="main">
         <div class="name">${markOf(cost)}${esc(cost.name)}</div>
         <div class="meta">${methodIcon(cost)} ${esc(paymentSummary(cost))}${showCategory && cat ? ` ・ ${esc(cat.name)}` : ''}</div>
@@ -761,6 +761,7 @@ function render() {
   }
   document.getElementById('view').innerHTML = syncBanner() + body;
   if (currentTab === 'chart') updateChartBand();
+  if (currentTab === 'costs') applyCostSearch();
   document.querySelectorAll('.tabbar button').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === currentTab);
   });
@@ -781,18 +782,19 @@ function renderCosts() {
     byUser = combinedPids()
       .map((pid) => {
         const mine = active.filter((c) => c._pid === pid);
-        return `<div class="row"><div class="main">${userMark(pid)}${esc(profile(pid).name)}</div><div class="right"><div class="amount">${yenRange(sumMonthly(mine))}<span class="meta"> / 月</span></div><div class="meta">年間 ${yenRange(sumYearly(mine))}</div></div></div>`;
+        return `<div class="row"><div class="main">${userMark(pid)}${esc(profile(pid).name)}</div><div class="right"><div class="amount">${yenRange(sumMonthly(mine))}<span class="meta"> / 月</span></div><div class="meta">年換算 ${yenRange(sumYearly(mine))}</div></div></div>`;
       })
       .join('');
   }
   let html = `
     <div class="group">
       <div class="row total"><div class="main">${combined ? '全員の月あたり' : '月あたり'}</div><div class="right amount">${yenRange(sumMonthly(active))}</div></div>
-      <div class="row"><div class="main">年間</div><div class="right amount">${yenRange(sumYearly(active))}</div></div>
+      <div class="row"><div class="main">年換算<div class="meta">今の支払いが1年続いた場合</div></div><div class="right amount">${yenRange(sumYearly(active))}</div></div>
+      <div class="row"><div class="main">今後12か月の見込み<div class="meta">終了・値上げ・カードの引き落とし月を反映（${ymLabel(nowIndex())}〜${ymLabel(nowIndex() + 11)}）</div></div><div class="right amount">${yenRange(next12Total())}</div></div>
       ${byUser}
       ${irregular.length ? `<div class="row"><div class="main">不定期（合計外）<div class="meta">${irregular.length}件・1回あたりの合計</div></div><div class="right amount">${yenRange(irregular.reduce((s, c) => addRange(s, amountRange(c)), ZERO))}</div></div>` : ''}
     </div>
-    <p class="footnote">今月の時点で支払っているものの合計です（停止中・開始前・終了済みは含みません）。毎月以外の支払いは月あたりに換算しています。不定期の支出は、毎月積み立てにしたものだけ積立額で合計に含めています。${combined ? '<br>まとめて表示しています。行をタップすると、その人のデータとして編集できます。' : ''}</p>`;
+    <p class="footnote">月あたり・年換算は、今月の時点で支払っているものの合計です（停止中・開始前・終了済みは含みません）。毎月以外の支払いは月あたりに換算しています。今後12か月の見込みは、月別グラフの「これから12か月の合計」と同じで、銀行などから出ていく額です。不定期の支出は、毎月積み立てにしたものだけ積立額で合計に含めています。${combined ? '<br>まとめて表示しています。行をタップすると、その人のデータとして編集できます。' : ''}</p>`;
 
   // 同じ名前のカテゴリーは1つにまとめる（まとめて表示のとき、ユーザーごとのカテゴリーを合わせるため）
   const groups = [];
@@ -810,19 +812,59 @@ function renderCosts() {
   groups.push({ title: '❔ 未分類', items: costs.filter((c) => !category(c.categoryId)) });
   groups.push({ title: '💳 カード年会費', items: fees });
 
+  html += `<div class="search-box"><input type="search" id="cost-search" placeholder="🔍 名前で検索" aria-label="支出を名前で検索" autocomplete="off" value="${esc(costSearch)}"></div>`;
   for (const g of groups) {
     if (g.items.length === 0) continue;
-    html += sectionTitle(g.title, `${yenRange(sumMonthly(g.items.filter(isCurrent)))} / 月`);
-    html += `<div class="group">${g.items.map((c) => costRow(c)).join('')}</div>`;
+    html += `<div class="cost-sec">${sectionTitle(g.title, `${yenRange(sumMonthly(g.items.filter(isCurrent)))} / 月`)}`;
+    html += `<div class="group">${g.items.map((c) => costRow(c)).join('')}</div></div>`;
   }
+  html += '<div class="empty" id="search-empty" hidden>見つかりませんでした。</div>';
   return html;
+}
+
+// 今月から12か月の間に出ていく額（月別グラフの「これから12か月の合計」と同じ計算）
+function next12Total() {
+  const now = nowIndex();
+  let t = ZERO;
+  for (const d of monthlyDebits(now, now + 11).values()) t = addRange(t, d);
+  return t;
+}
+
+// 支払い方法別の表示：'monthly'（月あたり）か 'next'（来月の引き落とし見込み）
+let summaryMode = 'monthly';
+function summaryModeSwitch() {
+  const btn = (mode, label) =>
+    `<button type="button" class="small-btn${summaryMode === mode ? ' primary' : ''}" data-action="summary-mode" data-mode="${mode}" aria-pressed="${summaryMode === mode}">${label}</button>`;
+  return `<div class="period-row mode-switch">${btn('monthly', '月あたり')}${btn('next', '来月の引き落とし')}</div>`;
+}
+
+// 支出一覧の名前検索。ひらがな・カタカナ、全角・半角、大文字・小文字の違いは無視する
+let costSearch = '';
+const searchKey = (str) =>
+  String(str || '').normalize('NFKC').toLowerCase().replace(/[\u3041-\u3096]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 0x60)).replace(/\s+/g, '');
+function applyCostSearch() {
+  const q = searchKey(costSearch);
+  let any = false;
+  document.querySelectorAll('#view .cost-sec').forEach((sec) => {
+    let shown = 0;
+    sec.querySelectorAll('.row[data-search]').forEach((row) => {
+      const hit = !q || row.dataset.search.includes(q);
+      row.hidden = !hit;
+      if (hit) shown++;
+    });
+    sec.hidden = shown === 0;
+    if (shown) any = true;
+  });
+  const empty = document.getElementById('search-empty');
+  if (empty) empty.hidden = any || !q;
 }
 
 function renderSummary() {
   const costs = activeCosts().concat(feeCosts());
-  if (costs.length === 0) {
-    return `<div class="empty"><div class="big">📊</div>表示する支出がありません。</div>`;
+  if (costs.length === 0 && summaryMode === 'monthly') {
+    return summaryModeSwitch() + `<div class="empty"><div class="big">📊</div>表示する支出がありません。</div>`;
   }
+  if (summaryMode === 'next') return summaryModeSwitch() + renderNextDebits();
   const paidByCard = (c) => costs.filter((x) => x.method === 'creditCard' && x.cardId === c.id);
 
   const cardBlock = (c) => {
@@ -840,7 +882,7 @@ function renderSummary() {
       </details>`;
   };
 
-  let html = `<p class="footnote" style="margin-top:0">金額は月あたりに換算しています（年払いは12で割った額）。停止中の支出は含みません。カードの行をタップすると内訳が開きます。</p>`;
+  let html = summaryModeSwitch() + `<p class="footnote" style="margin-top:0">金額は月あたりに換算しています（年払いは12で割った額）。停止中の支出は含みません。カードの行をタップすると内訳が開きます。</p>`;
 
   for (const a of sortedAccounts()) {
     const directs = costs.filter((x) => x.method === 'bankDebit' && x.accountId === a.id);
@@ -875,6 +917,107 @@ function renderSummary() {
   return html;
 }
 
+// 来月、どの口座からいくら引き落とされるか（月別グラフと同じ計算）
+function renderNextDebits() {
+  const idx = nowIndex() + 1;
+  const d = monthlyDebits(idx, idx).get(idx);
+  const items = d.items;
+  const cardOf = (it) => (it.cost.method === 'creditCard' ? card(it.cost.cardId) : null);
+  const dayOf = (it) => {
+    if (it.cost.method === 'creditCard') { const c = cardOf(it); return c ? Number(c.paymentDay) || 0 : 0; }
+    return Number(it.cost.paymentDay) || 0;
+  };
+  const sum = (list) => list.reduce((s, it) => addRange(s, it), ZERO);
+  const byDay = (a, b) => (dayOf(a) || 99) - (dayOf(b) || 99) || b.hi - a.hi;
+  const row = (it, child = false) => {
+    const notes = [];
+    const day = dayOf(it);
+    notes.push(day ? `${dayLabel(day)}` : '日付未設定');
+    if (it.usedIn !== null) notes.push(`${ymMonth(it.usedIn)}月利用分`);
+    if (it.spread) notes.push('支払月未設定（月割り）');
+    if (it.reserve) notes.push('不定期・毎月積立');
+    if (it.prev) notes.push('前回分（推計）');
+    const cat = category(it.cost.categoryId);
+    if (cat) notes.push(esc(cat.name));
+    const warn = !day || it.spread || it.prev;
+    return `
+      <button class="row${child ? ' child' : ''}" data-action="${it.cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${esc(it.cost.feeOfCard || it.cost.id)}"${it.cost.feeOfCard ? ' data-from="fee"' : ''}>
+        <div class="main">
+          <div class="name">${markOf(it.cost)}${esc(it.cost.name)}</div>
+          <div class="meta${warn ? ' warn' : ''}">${methodIcon(it.cost)} ${notes.join(' ・ ')}</div>
+        </div>
+        <div class="right amount">${yenRange(it)}</div>
+      </button>`;
+  };
+  const cardBlock = (c, list) => {
+    const info = [`${list.length}件`, Number(c.paymentDay) ? `${dayLabel(c.paymentDay)}引き落とし` : '引き落とし日未設定'];
+    return `
+      <details>
+        <summary class="row">
+          <span class="chev">›</span>
+          <div class="main"><div class="name">${markOf(c)}${cardFaceHtml(c, 'mini')} ${esc(c.name)}</div><div class="meta${Number(c.paymentDay) ? '' : ' warn'}">${info.join(' ・ ')}</div></div>
+          <div class="right amount">${yenRange(sum(list))}</div>
+        </summary>
+        ${list.sort(byDay).map((it) => row(it, true)).join('')}
+      </details>`;
+  };
+
+  let html = `
+    <div class="group">
+      <div class="row total"><div class="main">${ymLabel(idx)}の引き落とし見込み<div class="meta">${items.length}件</div></div><div class="right amount">${yenRange(d)}</div></div>
+    </div>
+    <p class="footnote">月別グラフの${ymLabel(idx)}と同じ金額です。カード払いは、締め日と支払いサイクルから計算して${ymLabel(idx)}に引き落とされる分です。カードの行をタップすると内訳が開きます。</p>`;
+  if (!items.length) return html + '<div class="group"><div class="row muted">来月の引き落としはありません</div></div>';
+
+  const used = new Set();
+  for (const a of sortedAccounts()) {
+    const directs = items.filter((it) => it.cost.method === 'bankDebit' && it.cost.accountId === a.id);
+    const cards = sortedCards()
+      .filter((c) => c.accountId === a.id)
+      .map((c) => [c, items.filter((it) => it.cost.method === 'creditCard' && it.cost.cardId === c.id)])
+      .filter(([, list]) => list.length);
+    if (!directs.length && !cards.length) continue;
+    directs.forEach((it) => used.add(it));
+    cards.forEach(([, list]) => list.forEach((it) => used.add(it)));
+    const total = cards.reduce((s, [, list]) => addRange(s, sum(list)), sum(directs));
+    html += sectionTitle(`${markOf(a)}🏦 ${esc(accountName(a))}`, yenRange(total));
+    html += `<div class="group">${directs.sort(byDay).map((it) => row(it)).join('')}${cards.map(([c, list]) => cardBlock(c, list)).join('')}</div>`;
+  }
+
+  const looseCards = sortedCards()
+    .filter((c) => !account(c.accountId))
+    .map((c) => [c, items.filter((it) => it.cost.method === 'creditCard' && it.cost.cardId === c.id)])
+    .filter(([, list]) => list.length);
+  if (looseCards.length) {
+    looseCards.forEach(([, list]) => list.forEach((it) => used.add(it)));
+    html += sectionTitle('⚠️ 引き落とし口座が未設定のカード', yenRange(looseCards.reduce((s, [, list]) => addRange(s, sum(list)), ZERO)));
+    html += `<div class="group">${looseCards.map(([c, list]) => cardBlock(c, list)).join('')}</div>`;
+  }
+
+  for (const method of ['bankTransfer', 'other']) {
+    const list = items.filter((it) => it.cost.method === method);
+    if (!list.length) continue;
+    list.forEach((it) => used.add(it));
+    const m = PAYMENT_METHODS[method];
+    html += sectionTitle(`${m.icon} ${m.label}`, yenRange(sum(list)));
+    html += `<div class="group">${list.sort(byDay).map((it) => row(it)).join('')}</div>`;
+  }
+
+  const unassigned = items.filter((it) => !used.has(it));
+  if (unassigned.length) {
+    html += sectionTitle('⚠️ 口座・カードが未設定', yenRange(sum(unassigned)));
+    html += `<div class="group">${unassigned.sort(byDay).map((it) => row(it)).join('')}</div>`;
+  }
+
+  const noDay = items.filter((it) => used.has(it) && !dayOf(it));
+  if (noDay.length) {
+    html += sectionTitle('⚠️ 支払日が未設定', `${noDay.length}件`);
+    html += `<div class="group">${noDay.sort(byDay).map((it) => row(it)).join('')}</div>`;
+    html += '<p class="footnote">上の口座ごとの合計にも入っています。支払日（カードは引き落とし日）を入れると、いつまでに残高が必要か分かります。</p>';
+  }
+  return html;
+}
+
 /* ---------- 月別の支出（グラフ） ---------- */
 
 // 支出が「支払いが発生する月」に、いくら発生するか。
@@ -904,7 +1047,9 @@ function chargesInMonth(cost, idx) {
       const ny = Number(cost.nextYear) || 0;
       if (!pm || !ny) return spread();
       const diff = ymYear(idx) - ny;
-      return m === pm && ((diff % years) + years) % years === 0 ? { ...r, spread: false } : null;
+      if (m !== pm || ((diff % years) + years) % years !== 0) return null;
+      // 「次回」より前の回は、登録内容から逆算した前回分（開始年月が無いときだけ入る）
+      return { ...r, spread: false, prev: diff < 0 };
     }
     default:
       return { ...r, spread: false };
@@ -925,7 +1070,8 @@ function debitShift(cost) {
 // from〜to の各月に銀行から出ていく金額と内訳
 function monthlyDebits(from, to) {
   const result = new Map();
-  for (let i = from; i <= to; i++) result.set(i, { lo: 0, hi: 0, items: [], byPid: {} });
+  // estLo: 月割り・積立・前回分（推計）の分。グラフで薄く表示する
+  for (let i = from; i <= to; i++) result.set(i, { lo: 0, hi: 0, estLo: 0, items: [], byPid: {} });
   const all = sortedCosts().concat(feeCosts());
   for (const cost of all) {
     const shift = debitShift(cost);
@@ -935,8 +1081,9 @@ function monthlyDebits(from, to) {
       const slot = result.get(i + shift);
       slot.lo += ch.lo;
       slot.hi += ch.hi;
+      if (ch.spread || ch.reserve || ch.prev) slot.estLo += ch.lo;
       if (cost._pid) slot.byPid[cost._pid] = (slot.byPid[cost._pid] || 0) + ch.lo;
-      slot.items.push({ cost, lo: ch.lo, hi: ch.hi, spread: ch.spread, reserve: ch.reserve, usedIn: shift ? i : null });
+      slot.items.push({ cost, lo: ch.lo, hi: ch.hi, spread: ch.spread, reserve: ch.reserve, prev: ch.prev, usedIn: shift ? i : null });
     }
   }
   return result;
@@ -1001,6 +1148,10 @@ function renderChart() {
   const everyMonth = monthList.length <= 13;
 
   let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="月別の引き落とし額の棒グラフ">`;
+  // 推計分のしま模様（今月・これから・過去の色ごと）
+  svg += '<defs>' + ['now', 'future', 'past'].map((k) =>
+    `<pattern id="est-${k}" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="est-bg ${k}" width="4" height="4"/><rect class="est-line ${k}" width="2" height="4"/></pattern>`
+  ).join('') + '</defs>';
   // ドラッグやプルダウンで選び中の期間の帯（表示中の期間と同じときは出さない）
   svg += `<rect class="sel-band" x="0" y="${top}" width="0" height="${plotH}" rx="3" visibility="hidden"/>`;
   for (let v = 0; v <= max + 0.5; v += step) {
@@ -1013,11 +1164,12 @@ function renderChart() {
     const x = left + n * slot + (slot - barW) / 2;
     const cls = i < now ? 'past' : i === now ? 'now' : 'future';
     const r = Math.min(4, barW / 2);
-    const bar = (v0, v1, extra) => {
+    // round: false のときは角を丸めない（上に別の棒を重ねるとき）
+    const bar = (v0, v1, extra, round = true) => {
       const y0 = y(v0), y1 = y(v1);
       const h = y0 - y1;
       if (h <= 0.5) return '';
-      const rr = Math.min(r, h);
+      const rr = round ? Math.min(r, h) : 0;
       // 上の角だけ丸めた棒
       return `<path class="bar ${cls}${extra}" d="M${x},${y0} V${y1 + rr} Q${x},${y1} ${x + rr},${y1} H${x + barW - rr} Q${x + barW},${y1} ${x + barW},${y1 + rr} V${y0} Z"/>`;
     };
@@ -1038,12 +1190,19 @@ function renderChart() {
         const gap = d.lo > 0 ? (2 * max) / plotH : 0;
         svg += bar(d.lo + gap, d.hi, ' range');
       }
-    } else if (d.hi > d.lo) {
-      svg += bar(0, d.lo, '');
-      const gap = d.lo > 0 ? (2 * max) / plotH : 0; // 2px のすき間
-      svg += bar(d.lo + gap, d.hi, ' range');
     } else {
-      svg += bar(0, d.lo, '');
+      // 予定どおりの額の上に、月割り・積立などの推計分をしま模様で重ねる
+      const fixed = d.lo - d.estLo;
+      if (d.estLo > 0) {
+        svg += bar(0, fixed, '', false);
+        svg += bar(fixed, d.lo, ' est', true);
+      } else {
+        svg += bar(0, d.lo, '');
+      }
+      if (d.hi > d.lo) {
+        const gap = d.lo > 0 ? (2 * max) / plotH : 0; // 2px のすき間
+        svg += bar(d.lo + gap, d.hi, ' range');
+      }
     }
     if (i === selectedMonth) {
       svg += `<path class="marker" d="M${x + barW / 2 - 4},${H - bottom + 6} h8 l-4,-5 z"/>`;
@@ -1099,17 +1258,18 @@ function renderChart() {
         <span><i class="sw future"></i>これから</span>
         <span><i class="sw past"></i>過去</span>`
         }
+        ${combined ? '' : '<span><i class="sw est"></i>月割り・積立など（推計）</span>'}
         <span><i class="sw range"></i>金額の幅</span>
       </div>
     </div>
-    <p class="footnote">カード払いは、締め日と支払いサイクルから計算した「銀行から引き落とされる月」で表示しています。棒をタップすると内訳が出ます。グラフを横になぞると期間を選べます（「この期間を表示」を押すと切り替わります）。</p>
+    <p class="footnote">カード払いは、締め日と支払いサイクルから計算した「銀行から引き落とされる月」で表示しています。過去の月も今の登録内容から計算した推計です（停止・削除した支出は過去の月にも入りません）。開始年月が無い数年ごとの支払いは、「次回」から逆算した前回分も入ります。棒をタップすると内訳が出ます。グラフを横になぞると期間を選べます（「この期間を表示」を押すと切り替わります）。</p>
     <div class="group" style="margin-top:12px">
       ${narrowed ? `<div class="row"><div class="main">表示期間の合計<div class="meta">${ymLabel(from)}〜${ymLabel(to)}</div></div><div class="right amount">${yenRange(sumOf(from, to))}</div></div>` : ''}
       <div class="row"><div class="main">過去12か月の合計</div><div class="right amount">${yenRange(sumOf(now - 12, now - 1))}</div></div>
       <div class="row"><div class="main">これから12か月の合計</div><div class="right amount">${yenRange(sumOf(now, now + 11))}</div></div>
     </div>`;
 
-  html += sectionTitle(`${ymLabel(selectedMonth)}の引き落とし`, yenRange(sel));
+  html += sectionTitle(`${ymLabel(selectedMonth)}の引き落とし${selectedMonth < now ? '（推計）' : ''}`, yenRange(sel));
   html += '<div class="group">';
   if (!items.length) html += '<div class="row muted">この月の引き落としはありません</div>';
   for (const it of items) {
@@ -1117,11 +1277,12 @@ function renderChart() {
     if (it.usedIn !== null) notes.push(`${ymMonth(it.usedIn)}月利用分`);
     if (it.spread) notes.push('支払月未設定（月割り）');
     if (it.reserve) notes.push('不定期・毎月積立');
+    if (it.prev) notes.push('前回分（推計）');
     html += `
       <button class="row" data-action="${it.cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${esc(it.cost.feeOfCard || it.cost.id)}"${it.cost.feeOfCard ? ' data-from="fee"' : ''}>
         <div class="main">
           <div class="name">${markOf(it.cost)}${esc(it.cost.name)}</div>
-          <div class="meta${it.spread ? ' warn' : ''}">${methodIcon(it.cost)} ${notes.join(' ・ ')}</div>
+          <div class="meta${it.spread || it.prev ? ' warn' : ''}">${methodIcon(it.cost)} ${notes.join(' ・ ')}</div>
         </div>
         <div class="right amount">${yenRange(it)}</div>
       </button>`;
@@ -1569,7 +1730,7 @@ function openCostSheet(cost) {
       <div class="field" id="max-row"><label for="f-amountMax">最大</label><input id="f-amountMax" name="amountMax" type="number" inputmode="numeric" min="0" step="1" value="${esc(c.isRange ? c.amountMax : '')}" placeholder="0"><span class="unit">円</span></div>
       ${selectField('周期', 'cycle', options(Object.entries(CYCLES).map(([k, v]) => [k, v.label]), c.cycle))}
       <div id="years-row">${selectField('何年ごと', 'years', options(Array.from({ length: 9 }, (_, i) => [i + 2, `${i + 2}年ごと`]), c.years || 5))}</div>
-      <div id="nextyear-row">${selectField('次回の年', 'nextYear', yearOptions(c.nextYear))}</div>
+      <div id="nextyear-row">${selectField('次回の年', 'nextYear', yearOptions(c.nextYear))}<div class="field meta" id="nextyear-hint">新しく始めた支払いなら、下の「開始年月」も入れてください。入れないと、グラフに前回分（推計）も入ります。</div></div>
       <div id="month-row">
         ${selectField('支払月', 'paymentMonth', options([[0, '未設定'], ...Array.from({ length: 12 }, (_, i) => [i + 1, `${i + 1}月`])], c.paymentMonth || 0))}
         <div class="field meta" id="month-hint"></div>
@@ -1710,6 +1871,7 @@ function openCostSheet(cost) {
     const cycle = form.elements.cycle.value;
     form.querySelector('#years-row').hidden = cycle !== 'multiyear';
     form.querySelector('#nextyear-row').hidden = cycle !== 'multiyear';
+    form.querySelector('#nextyear-hint').hidden = !!form.elements.startYM.value;
     form.querySelector('#month-row').hidden = cycle === 'monthly' || cycle === 'irregular';
     form.querySelector('#day-row').hidden = cycle === 'irregular';
     const reserve = form.elements.irregularMode.value === 'reserve';
@@ -1717,7 +1879,7 @@ function openCostSheet(cost) {
     form.querySelector('#reserve-row').hidden = !reserve;
     form.querySelector('#irregular-hint').textContent = reserve
       ? '積立額を毎月の支出として合計とグラフに入れます。上の金額は1回あたりの目安です。'
-      : '月あたり・年間の合計とグラフには入れません。';
+      : '月あたり・年換算の合計とグラフには入れません。';
     const list = paymentMonths(cycle, Number(form.elements.paymentMonth.value));
     const hint = form.querySelector('#month-hint');
     const multi = ['bimonthly', 'quarterly', 'semiannual'].includes(cycle);
@@ -1727,6 +1889,8 @@ function openCostSheet(cost) {
   form.elements.cycle.addEventListener('change', updateCycle);
   form.elements.paymentMonth.addEventListener('change', updateCycle);
   form.elements.irregularMode.addEventListener('change', updateCycle);
+  form.elements.startYM.addEventListener('input', updateCycle);
+  form.elements.startYM.addEventListener('change', updateCycle);
   updateCycle();
   form.elements.method.addEventListener('change', update);
   form.elements.cardId.addEventListener('change', update);
@@ -3148,6 +3312,7 @@ document.addEventListener('click', (e) => {
       if (chartDragEnded) break; // なぞって期間を選んだ直後のクリックは無視する
       selectedMonth = Number(el.dataset.idx); render(); break;
     case 'period-apply': applyChartDraft(); break;
+    case 'summary-mode': summaryMode = el.dataset.mode === 'next' ? 'next' : 'monthly'; render(); break;
     case 'period-reset': chartView = null; chartDraft = null; render(); break;
     case 'move-category': moveCategory(id, Number(el.dataset.dir)); break;
     case 'export': exportData(); break;
@@ -3163,6 +3328,10 @@ document.addEventListener('click', (e) => {
     case 'sync-now': closeSheet(); if (id) syncNow({ pid: id }); else syncAll(); break;
     default: encAction(el.dataset.action, id || profiles.current);
   }
+});
+
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'cost-search') { costSearch = e.target.value; applyCostSearch(); }
 });
 
 document.addEventListener('change', (e) => {
