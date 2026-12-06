@@ -388,3 +388,8 @@ details.more[open] > .more-summary { margin-bottom: 4px; }
 .pie-wrap:not(.big) .pie-item { flex-wrap: wrap; row-gap: 0; }
 .pie-wrap:not(.big) .pie-name { min-width: 5em; }
 .pie-wrap:not(.big) .pie-amt { margin-left: auto; }
+
+/* グラフの説明（折りたたみ） */
+.chart-help > .help-summary { display: flex; align-items: center; gap: 6px; padding-top: 6px; padding-bottom: 6px; }
+.chart-help > .help-summary .chev { display: inline-block; }
+.chart-help[open] > .help-summary { padding-bottom: 0; }
