@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.5.0';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -240,10 +240,32 @@ const feeCosts = () =>
 
 const months = (cost) =>
   cost.cycle === 'multiyear' ? 12 * (Number(cost.years) || 1) : (CYCLES[cost.cycle] || CYCLES.monthly).months;
+// 金額の変更履歴（値上がりなど）。priceChanges: [{ fromYM: '2027-04', amount, amountMax }]
+// その月（通し番号、省略時は今月）に有効な金額のもとを返す。最初の変更より前は支出そのものの金額。
+function priceAt(cost, idx = nowIndex()) {
+  let best = cost;
+  let bestFrom = -Infinity;
+  for (const ch of cost.priceChanges || []) {
+    const f = parseYM(ch.fromYM);
+    if (f !== null && f <= idx && f > bestFrom) { best = ch; bestFrom = f; }
+  }
+  return best;
+}
+// 今月より後に予定されている、いちばん近い金額の変更
+function nextPriceChange(cost, idx = nowIndex()) {
+  let next = null;
+  for (const ch of cost.priceChanges || []) {
+    const f = parseYM(ch.fromYM);
+    if (f !== null && f > idx && (!next || f < next.idx)) next = { idx: f, change: ch };
+  }
+  return next;
+}
 // 金額は { lo, hi }（最小・最大）で扱う。幅がない支出は lo と hi が同じ。
-const minAmount = (cost) => Number(cost.amount) || 0;
-const maxAmount = (cost) => (cost.isRange ? Math.max(Number(cost.amountMax) || 0, minAmount(cost)) : minAmount(cost));
-const amountRange = (cost) => ({ lo: minAmount(cost), hi: maxAmount(cost) });
+const priceRange = (cost, p) => {
+  const lo = Number(p.amount) || 0;
+  return { lo, hi: cost.isRange ? Math.max(Number(p.amountMax) || 0, lo) : lo };
+};
+const amountRange = (cost, idx) => priceRange(cost, priceAt(cost, idx));
 const scale = (r, k) => ({ lo: r.lo * k, hi: r.hi * k });
 const addRange = (a, b) => ({ lo: a.lo + b.lo, hi: a.hi + b.hi });
 const ZERO = { lo: 0, hi: 0 };
@@ -460,6 +482,14 @@ function costRow(cost, { showCategory = false, child = false } = {}) {
   if (end !== null && end < nowIndex()) cycleParts.push(`${ymLabel(end)}で終了`);
   else if (start !== null && start > nowIndex()) cycleParts.push(`${ymLabel(start)}から`);
   else if (end !== null) cycleParts.push(`${ymLabel(end)}まで`);
+  // 金額は今月の金額（開始前は開始月、終了済みは最後の月の金額）
+  const now = nowIndex();
+  const ref = end !== null && end < now ? end : start !== null && start > now ? start : now;
+  const next = nextPriceChange(cost, ref);
+  const nextText =
+    next && (end === null || next.idx <= end)
+      ? `<div class="meta price-next">${ymLabel(next.idx)}から ${yenRange(priceRange(cost, next.change))}</div>`
+      : '';
   return `
     <button class="row${isCurrent(cost) ? '' : ' inactive'}${child ? ' child' : ''}" data-action="${cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${cost.feeOfCard || cost.id}"${cost.feeOfCard ? ' data-from="fee"' : ''}>
       <div class="main">
@@ -467,8 +497,9 @@ function costRow(cost, { showCategory = false, child = false } = {}) {
         <div class="meta">${methodIcon(cost)} ${esc(paymentSummary(cost))}${showCategory && cat ? ` ・ ${esc(cat.name)}` : ''}</div>
       </div>
       <div class="right">
-        <div class="amount">${costAmount(cost)}</div>
+        <div class="amount">${yenRange(amountRange(cost, ref))}</div>
         <div class="meta">${cycleParts.join(' ・ ')}</div>
+        ${nextText}
       </div>
     </button>`;
 }
@@ -661,7 +692,7 @@ function renderSummary() {
 function chargesInMonth(cost, idx) {
   if (!cost.active || !inPeriod(cost, idx) || isExcluded(cost)) return null;
   if (isReserve(cost)) return { ...reserveRange(cost), spread: false, reserve: true };
-  const r = amountRange(cost);
+  const r = amountRange(cost, idx);
   const m = ymMonth(idx);
   const pm = Number(cost.paymentMonth) || 0;
   const spread = () => ({ ...scale(r, 1 / months(cost)), spread: true });
@@ -1159,6 +1190,38 @@ function noteField(value) {
 }
 
 /* 支出 */
+
+// 金額の変更（いつから・いくら）1件分の入力欄
+function priceChangeHtml(ch) {
+  return `
+    <div class="price-change">
+      <div class="field"><label>いつから</label><input class="pc-from" type="month" value="${esc(ch.fromYM || '')}"><button type="button" class="small-btn pc-remove" aria-label="この変更を削除">削除</button></div>
+      <div class="field"><label class="pc-amount-label">金額</label><input class="pc-amount" type="number" inputmode="numeric" min="0" step="1" value="${esc(ch.amount ?? '')}" placeholder="0"><span class="unit">円</span></div>
+      <div class="field pc-max-row"><label>最大</label><input class="pc-max" type="number" inputmode="numeric" min="0" step="1" value="${esc(ch.amountMax || '')}" placeholder="0"><span class="unit">円</span></div>
+    </div>`;
+}
+
+// 入力欄から金額の変更を読み取る（年月の古い順）。入力に問題があれば false
+function readPriceChanges(form, isRange) {
+  const list = [];
+  const seen = new Set();
+  for (const el of form.querySelectorAll('.price-change')) {
+    const fromYM = el.querySelector('.pc-from').value;
+    const amountText = el.querySelector('.pc-amount').value.trim();
+    if (!fromYM && amountText === '') continue; // 空の行は無視
+    const idx = parseYM(fromYM);
+    if (idx === null) { alert('金額の変更に「いつから」を入れてください'); return false; }
+    if (amountText === '') { alert(`${ymLabel(idx)}からの金額を入れてください`); return false; }
+    if (seen.has(idx)) { alert(`${ymLabel(idx)}からの金額の変更が2つあります。1つにしてください`); return false; }
+    seen.add(idx);
+    const amount = Math.max(0, Math.round(Number(amountText) || 0));
+    const amountMax = isRange ? Math.max(0, Math.round(Number(el.querySelector('.pc-max').value) || 0)) : 0;
+    if (isRange && amountMax < amount) { alert(`${ymLabel(idx)}からの最大の金額は、最小の金額以上にしてください`); return false; }
+    list.push({ idx, fromYM, amount, amountMax });
+  }
+  return list.sort((a, b) => a.idx - b.idx).map(({ idx, ...ch }) => ch);
+}
+
 function openCostSheet(cost) {
   const c = cost || { name: '', amount: '', isRange: false, amountMax: '', cycle: 'monthly', paymentDay: 0, paymentMonth: 0, years: 5, nextYear: new Date().getFullYear(), method: 'bankDebit', categoryId: '', accountId: '', cardId: '', detail: '', note: '', active: true };
   const catOpts = [['', '未分類'], ...sortedCategories().map((x) => [x.id, `${x.icon} ${x.name}`])];
@@ -1190,6 +1253,12 @@ function openCostSheet(cost) {
       </div>
       <div id="day-row">${selectField('支払日', 'paymentDay', dayOptions(c.paymentDay))}</div>
     </div>
+    ${sectionTitle('金額の変更')}
+    <div class="group">
+      <div id="price-changes">${(c.priceChanges || []).map(priceChangeHtml).join('')}</div>
+      <button type="button" class="row link" id="add-price-change">＋ 金額の変更を追加</button>
+    </div>
+    <p class="footnote">値上がりなどで金額が変わるときに、いつから・いくらを追加します。上の「金額」は、最初の変更より前の金額です。合計は今月の金額、グラフは月ごとにその時点の金額で計算します。</p>
     ${sectionTitle('支払い方法')}
     <div class="group">
       ${selectField('方法', 'method', options(Object.entries(PAYMENT_METHODS).map(([k, v]) => [k, `${v.icon} ${v.label}`]), c.method))}
@@ -1231,7 +1300,7 @@ function openCostSheet(cost) {
           });
         }
       : null,
-    onSubmit: (d) => {
+    onSubmit: (d, form) => {
       const name = d.name.trim();
       if (!name) { alert('サービス名を入力してください'); return false; }
       const startIdx = parseYM(d.startYM);
@@ -1244,6 +1313,8 @@ function openCostSheet(cost) {
         alert('最大の金額は、最小の金額以上にしてください');
         return false;
       }
+      const changes = readPriceChanges(form, d.isRange);
+      if (changes === false) return false;
       return save(() => {
         const target = cost || { id: uid(), createdAt: Date.now() };
         Object.assign(target, {
@@ -1267,6 +1338,7 @@ function openCostSheet(cost) {
           active: d.active,
           startYM: startIdx === null ? '' : d.startYM,
           endYM: endIdx === null ? '' : d.endYM,
+          priceChanges: changes,
         });
         if (!cost) db.costs.push(target);
       });
@@ -1288,7 +1360,21 @@ function openCostSheet(cost) {
     const on = form.elements.isRange.checked;
     form.querySelector('#max-row').hidden = !on;
     form.querySelector('#amount-label').textContent = on ? '最小' : '金額';
+    form.querySelectorAll('.pc-max-row').forEach((el) => (el.hidden = !on));
+    form.querySelectorAll('.pc-amount-label').forEach((el) => (el.textContent = on ? '最小' : '金額'));
   };
+  const priceList = form.querySelector('#price-changes');
+  form.querySelector('#add-price-change').addEventListener('click', () => {
+    // 次の変更の既定は来月から
+    const n = nowIndex() + 1;
+    priceList.insertAdjacentHTML('beforeend', priceChangeHtml({ fromYM: `${ymYear(n)}-${String(ymMonth(n)).padStart(2, '0')}`, amount: '', amountMax: '' }));
+    updateRange();
+    priceList.lastElementChild.querySelector('.pc-amount').focus();
+  });
+  priceList.addEventListener('click', (e) => {
+    const btn = e.target.closest('.pc-remove');
+    if (btn) btn.closest('.price-change').remove();
+  });
   form.elements.isRange.addEventListener('change', updateRange);
   updateRange();
 
