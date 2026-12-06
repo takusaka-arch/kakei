@@ -87,7 +87,10 @@ button.row:active { background: rgba(127,127,127,0.12); }
 .row .main { flex: 1; min-width: 0; }
 .row .name { overflow-wrap: anywhere; }
 .row .meta { font-size: 13px; color: var(--sub); margin-top: 2px; overflow-wrap: anywhere; }
-.row .meta.warn { color: var(--warn); }
+.row .meta.warn, .row .meta .warn { color: var(--warn); }
+.row .meta.danger, .row .meta .danger { color: var(--danger); }
+.expiry-head { font-weight: 600; color: var(--warn); }
+.expiry-head.expired { color: var(--danger); }
 .row .right { text-align: right; white-space: nowrap; }
 .row .amount { font-variant-numeric: tabular-nums; }
 .row .emoji { font-size: 20px; width: 28px; text-align: center; }
@@ -212,6 +215,7 @@ details .row.child { padding-left: 34px; background: rgba(127,127,127,0.05); }
 .cf-chip { position: absolute; left: 8%; top: 38%; width: 13%; height: 18%; border-radius: 4px; background: linear-gradient(135deg, #f1dc94, #b8913a); opacity: 0.9; }
 .cf-name { position: absolute; left: 8%; right: 8%; top: 10%; font-weight: 700; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cf-num { position: absolute; left: 8%; bottom: 24%; font-size: 15px; letter-spacing: 0.08em; opacity: 0.9; }
+.cf-exp { position: absolute; left: 8%; bottom: 9%; font-size: 13px; letter-spacing: 0.06em; opacity: 0.9; }
 .cf-brand { position: absolute; right: 8%; bottom: 9%; font-weight: 800; font-style: italic; font-size: 16px; }
 .face-preview { padding: 16px 14px 10px; }
 .face-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; padding: 4px 14px 14px; border-bottom: 0.5px solid var(--line); }
