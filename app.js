@@ -25,6 +25,7 @@ const CYCLES = {
   semiannual: { label: '半年ごと', months: 6 },
   yearly: { label: '毎年', months: 12 },
   multiyear: { label: '数年ごと', months: 12 }, // 実際の月数は years × 12
+  irregular: { label: '不定期', months: 0 }, // 既定は合計・グラフに含めない。積み立て（irregularMode='reserve'）なら毎月 reserveAmount を入れる
 };
 
 const ACCOUNT_TYPES = { ordinary: '普通', checking: '当座', savings: '貯蓄' };
@@ -239,15 +240,48 @@ const feeCosts = () =>
 
 const months = (cost) =>
   cost.cycle === 'multiyear' ? 12 * (Number(cost.years) || 1) : (CYCLES[cost.cycle] || CYCLES.monthly).months;
+// 金額の変更履歴（値上がりなど）。priceChanges: [{ fromYM: '2027-04', amount, amountMax }]
+// その月（通し番号、省略時は今月）に有効な金額のもとを返す。最初の変更より前は支出そのものの金額。
+function priceAt(cost, idx = nowIndex()) {
+  let best = cost;
+  let bestFrom = -Infinity;
+  for (const ch of cost.priceChanges || []) {
+    const f = parseYM(ch.fromYM);
+    if (f !== null && f <= idx && f > bestFrom) { best = ch; bestFrom = f; }
+  }
+  return best;
+}
+// 今月より後に予定されている、いちばん近い金額の変更
+function nextPriceChange(cost, idx = nowIndex()) {
+  let next = null;
+  for (const ch of cost.priceChanges || []) {
+    const f = parseYM(ch.fromYM);
+    if (f !== null && f > idx && (!next || f < next.idx)) next = { idx: f, change: ch };
+  }
+  return next;
+}
 // 金額は { lo, hi }（最小・最大）で扱う。幅がない支出は lo と hi が同じ。
-const minAmount = (cost) => Number(cost.amount) || 0;
-const maxAmount = (cost) => (cost.isRange ? Math.max(Number(cost.amountMax) || 0, minAmount(cost)) : minAmount(cost));
-const amountRange = (cost) => ({ lo: minAmount(cost), hi: maxAmount(cost) });
+const priceRange = (cost, p) => {
+  const lo = Number(p.amount) || 0;
+  return { lo, hi: cost.isRange ? Math.max(Number(p.amountMax) || 0, lo) : lo };
+};
+const amountRange = (cost, idx) => priceRange(cost, priceAt(cost, idx));
 const scale = (r, k) => ({ lo: r.lo * k, hi: r.hi * k });
 const addRange = (a, b) => ({ lo: a.lo + b.lo, hi: a.hi + b.hi });
 const ZERO = { lo: 0, hi: 0 };
-const monthly = (cost) => scale(amountRange(cost), 1 / months(cost));
-const yearly = (cost) => scale(amountRange(cost), 12 / months(cost));
+const isIrregular = (cost) => cost.cycle === 'irregular';
+// 不定期のうち「毎月積み立て」として合計に入れるもの
+const isReserve = (cost) => isIrregular(cost) && cost.irregularMode === 'reserve';
+// 不定期のうち合計に入れないもの
+const isExcluded = (cost) => isIrregular(cost) && !isReserve(cost);
+const reserveRange = (cost) => {
+  const v = Math.max(0, Number(cost.reserveAmount) || 0);
+  return { lo: v, hi: v };
+};
+const monthly = (cost) =>
+  isReserve(cost) ? reserveRange(cost) : isIrregular(cost) ? ZERO : scale(amountRange(cost), 1 / months(cost));
+const yearly = (cost) =>
+  isReserve(cost) ? scale(reserveRange(cost), 12) : isIrregular(cost) ? ZERO : scale(amountRange(cost), 12 / months(cost));
 const sumMonthly = (list) => list.reduce((s, c) => addRange(s, monthly(c)), ZERO);
 const sumYearly = (list) => list.reduce((s, c) => addRange(s, yearly(c)), ZERO);
 
@@ -440,12 +474,22 @@ function costRow(cost, { showCategory = false, child = false } = {}) {
   const cat = category(cost.categoryId);
   const schedule = scheduleText(cost);
   const cycleParts = [schedule ? `${cycleLabel(cost)} ${schedule}` : cycleLabel(cost)];
+  if (isReserve(cost)) cycleParts[0] += `（毎月${yen(reserveRange(cost).lo)}積立）`;
+  else if (isIrregular(cost)) cycleParts[0] += '（合計外）';
   if (!cost.active) cycleParts.push('停止中');
   const start = parseYM(cost.startYM);
   const end = parseYM(cost.endYM);
   if (end !== null && end < nowIndex()) cycleParts.push(`${ymLabel(end)}で終了`);
   else if (start !== null && start > nowIndex()) cycleParts.push(`${ymLabel(start)}から`);
   else if (end !== null) cycleParts.push(`${ymLabel(end)}まで`);
+  // 金額は今月の金額（開始前は開始月、終了済みは最後の月の金額）
+  const now = nowIndex();
+  const ref = end !== null && end < now ? end : start !== null && start > now ? start : now;
+  const next = nextPriceChange(cost, ref);
+  const nextText =
+    next && (end === null || next.idx <= end)
+      ? `<div class="meta price-next">${ymLabel(next.idx)}から ${yenRange(priceRange(cost, next.change))}</div>`
+      : '';
   return `
     <button class="row${isCurrent(cost) ? '' : ' inactive'}${child ? ' child' : ''}" data-action="${cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${cost.feeOfCard || cost.id}"${cost.feeOfCard ? ' data-from="fee"' : ''}>
       <div class="main">
@@ -453,8 +497,9 @@ function costRow(cost, { showCategory = false, child = false } = {}) {
         <div class="meta">${methodIcon(cost)} ${esc(paymentSummary(cost))}${showCategory && cat ? ` ・ ${esc(cat.name)}` : ''}</div>
       </div>
       <div class="right">
-        <div class="amount">${costAmount(cost)}</div>
+        <div class="amount">${yenRange(amountRange(cost, ref))}</div>
         <div class="meta">${cycleParts.join(' ・ ')}</div>
+        ${nextText}
       </div>
     </button>`;
 }
@@ -539,6 +584,7 @@ function renderCosts() {
     return `<div class="empty"><div class="big">📋</div>支出がありません。<br>右上の＋から、電気代や携帯代などを登録しましょう。</div>`;
   }
   const active = costs.filter(isCurrent).concat(fees);
+  const irregular = active.filter(isExcluded);
   const combined = isCombined();
   let byUser = '';
   if (combined) {
@@ -555,8 +601,9 @@ function renderCosts() {
       <div class="row total"><div class="main">${combined ? '全員の月あたり' : '月あたり'}</div><div class="right amount">${yenRange(sumMonthly(active))}</div></div>
       <div class="row"><div class="main">年間</div><div class="right amount">${yenRange(sumYearly(active))}</div></div>
       ${byUser}
+      ${irregular.length ? `<div class="row"><div class="main">不定期（合計外）<div class="meta">${irregular.length}件・1回あたりの合計</div></div><div class="right amount">${yenRange(irregular.reduce((s, c) => addRange(s, amountRange(c)), ZERO))}</div></div>` : ''}
     </div>
-    <p class="footnote">今月の時点で支払っているものの合計です（停止中・開始前・終了済みは含みません）。毎月以外の支払いは月あたりに換算しています。${combined ? '<br>まとめて表示しています。行をタップすると、その人のデータとして編集できます。' : ''}</p>`;
+    <p class="footnote">今月の時点で支払っているものの合計です（停止中・開始前・終了済みは含みません）。毎月以外の支払いは月あたりに換算しています。不定期の支出は、毎月積み立てにしたものだけ積立額で合計に含めています。${combined ? '<br>まとめて表示しています。行をタップすると、その人のデータとして編集できます。' : ''}</p>`;
 
   // 同じ名前のカテゴリーは1つにまとめる（まとめて表示のとき、ユーザーごとのカテゴリーを合わせるため）
   const groups = [];
@@ -644,8 +691,9 @@ function renderSummary() {
 // 支出が「支払いが発生する月」に、いくら発生するか。
 // 支払月が決まらないもの（未設定）は、月あたりに換算して毎月に入れる（spread: true）。
 function chargesInMonth(cost, idx) {
-  if (!cost.active || !inPeriod(cost, idx)) return null;
-  const r = amountRange(cost);
+  if (!cost.active || !inPeriod(cost, idx) || isExcluded(cost)) return null;
+  if (isReserve(cost)) return { ...reserveRange(cost), spread: false, reserve: true };
+  const r = amountRange(cost, idx);
   const m = ymMonth(idx);
   const pm = Number(cost.paymentMonth) || 0;
   const spread = () => ({ ...scale(r, 1 / months(cost)), spread: true });
@@ -699,7 +747,7 @@ function monthlyDebits(from, to) {
       slot.lo += ch.lo;
       slot.hi += ch.hi;
       if (cost._pid) slot.byPid[cost._pid] = (slot.byPid[cost._pid] || 0) + ch.lo;
-      slot.items.push({ cost, lo: ch.lo, hi: ch.hi, spread: ch.spread, usedIn: shift ? i : null });
+      slot.items.push({ cost, lo: ch.lo, hi: ch.hi, spread: ch.spread, reserve: ch.reserve, usedIn: shift ? i : null });
     }
   }
   return result;
@@ -879,6 +927,7 @@ function renderChart() {
     const notes = [esc(paymentSummary(it.cost))];
     if (it.usedIn !== null) notes.push(`${ymMonth(it.usedIn)}月利用分`);
     if (it.spread) notes.push('支払月未設定（月割り）');
+    if (it.reserve) notes.push('不定期・毎月積立');
     html += `
       <button class="row" data-action="${it.cost.feeOfCard ? 'edit-card' : 'edit-cost'}" data-id="${it.cost.feeOfCard || it.cost.id}"${it.cost.feeOfCard ? ' data-from="fee"' : ''}>
         <div class="main">
@@ -1264,6 +1313,38 @@ function noteField(value) {
 }
 
 /* 支出 */
+
+// 金額の変更（いつから・いくら）1件分の入力欄
+function priceChangeHtml(ch) {
+  return `
+    <div class="price-change">
+      <div class="field"><label>いつから</label><input class="pc-from" type="month" value="${esc(ch.fromYM || '')}"><button type="button" class="small-btn pc-remove" aria-label="この変更を削除">削除</button></div>
+      <div class="field"><label class="pc-amount-label">金額</label><input class="pc-amount" type="number" inputmode="numeric" min="0" step="1" value="${esc(ch.amount ?? '')}" placeholder="0"><span class="unit">円</span></div>
+      <div class="field pc-max-row"><label>最大</label><input class="pc-max" type="number" inputmode="numeric" min="0" step="1" value="${esc(ch.amountMax || '')}" placeholder="0"><span class="unit">円</span></div>
+    </div>`;
+}
+
+// 入力欄から金額の変更を読み取る（年月の古い順）。入力に問題があれば false
+function readPriceChanges(form, isRange) {
+  const list = [];
+  const seen = new Set();
+  for (const el of form.querySelectorAll('.price-change')) {
+    const fromYM = el.querySelector('.pc-from').value;
+    const amountText = el.querySelector('.pc-amount').value.trim();
+    if (!fromYM && amountText === '') continue; // 空の行は無視
+    const idx = parseYM(fromYM);
+    if (idx === null) { alert('金額の変更に「いつから」を入れてください'); return false; }
+    if (amountText === '') { alert(`${ymLabel(idx)}からの金額を入れてください`); return false; }
+    if (seen.has(idx)) { alert(`${ymLabel(idx)}からの金額の変更が2つあります。1つにしてください`); return false; }
+    seen.add(idx);
+    const amount = Math.max(0, Math.round(Number(amountText) || 0));
+    const amountMax = isRange ? Math.max(0, Math.round(Number(el.querySelector('.pc-max').value) || 0)) : 0;
+    if (isRange && amountMax < amount) { alert(`${ymLabel(idx)}からの最大の金額は、最小の金額以上にしてください`); return false; }
+    list.push({ idx, fromYM, amount, amountMax });
+  }
+  return list.sort((a, b) => a.idx - b.idx).map(({ idx, ...ch }) => ch);
+}
+
 function openCostSheet(cost) {
   const c = cost || { name: '', amount: '', isRange: false, amountMax: '', cycle: 'monthly', paymentDay: 0, paymentMonth: 0, years: 5, nextYear: new Date().getFullYear(), method: 'bankDebit', categoryId: '', accountId: '', cardId: '', detail: '', note: '', active: true };
   const catOpts = [['', '未分類'], ...sortedCategories().map((x) => [x.id, `${x.icon} ${x.name}`])];
@@ -1288,8 +1369,19 @@ function openCostSheet(cost) {
         ${selectField('支払月', 'paymentMonth', options([[0, '未設定'], ...Array.from({ length: 12 }, (_, i) => [i + 1, `${i + 1}月`])], c.paymentMonth || 0))}
         <div class="field meta" id="month-hint"></div>
       </div>
-      ${selectField('支払日', 'paymentDay', dayOptions(c.paymentDay))}
+      <div id="irregular-row">
+        ${selectField('合計への入れ方', 'irregularMode', options([['exclude', '合計に入れない'], ['reserve', '毎月積み立てとして入れる']], c.irregularMode || 'exclude'))}
+        <div class="field" id="reserve-row"><label for="f-reserveAmount">毎月の積立額</label><input id="f-reserveAmount" name="reserveAmount" type="number" inputmode="numeric" min="0" step="1" value="${esc(c.reserveAmount || '')}" placeholder="0"><span class="unit">円</span></div>
+        <div class="field meta" id="irregular-hint"></div>
+      </div>
+      <div id="day-row">${selectField('支払日', 'paymentDay', dayOptions(c.paymentDay))}</div>
     </div>
+    ${sectionTitle('金額の変更')}
+    <div class="group">
+      <div id="price-changes">${(c.priceChanges || []).map(priceChangeHtml).join('')}</div>
+      <button type="button" class="row link" id="add-price-change">＋ 金額の変更を追加</button>
+    </div>
+    <p class="footnote">値上がりなどで金額が変わるときに、いつから・いくらを追加します。上の「金額」は、最初の変更より前の金額です。合計は今月の金額、グラフは月ごとにその時点の金額で計算します。</p>
     ${sectionTitle('支払い方法')}
     <div class="group">
       ${selectField('方法', 'method', options(Object.entries(PAYMENT_METHODS).map(([k, v]) => [k, `${v.icon} ${v.label}`]), c.method))}
@@ -1331,7 +1423,7 @@ function openCostSheet(cost) {
           });
         }
       : null,
-    onSubmit: (d) => {
+    onSubmit: (d, form) => {
       const name = d.name.trim();
       if (!name) { alert('サービス名を入力してください'); return false; }
       const startIdx = parseYM(d.startYM);
@@ -1344,6 +1436,8 @@ function openCostSheet(cost) {
         alert('最大の金額は、最小の金額以上にしてください');
         return false;
       }
+      const changes = readPriceChanges(form, d.isRange);
+      if (changes === false) return false;
       return save(() => {
         const target = cost || { id: uid(), createdAt: Date.now() };
         Object.assign(target, {
@@ -1352,8 +1446,10 @@ function openCostSheet(cost) {
           isRange: d.isRange,
           amountMax: d.isRange ? Math.max(0, Math.round(Number(d.amountMax) || 0)) : 0,
           cycle: d.cycle,
-          paymentDay: Number(d.paymentDay) || 0,
-          paymentMonth: d.cycle === 'monthly' ? 0 : Number(d.paymentMonth) || 0,
+          paymentDay: d.cycle === 'irregular' ? 0 : Number(d.paymentDay) || 0,
+          irregularMode: d.cycle === 'irregular' && d.irregularMode === 'reserve' ? 'reserve' : '',
+          reserveAmount: d.cycle === 'irregular' && d.irregularMode === 'reserve' ? Math.max(0, Math.round(Number(d.reserveAmount) || 0)) : 0,
+          paymentMonth: d.cycle === 'monthly' || d.cycle === 'irregular' ? 0 : Number(d.paymentMonth) || 0,
           years: d.cycle === 'multiyear' ? Number(d.years) || 5 : 0,
           nextYear: d.cycle === 'multiyear' ? Number(d.nextYear) || 0 : 0,
           method: d.method,
@@ -1365,6 +1461,7 @@ function openCostSheet(cost) {
           active: d.active,
           startYM: startIdx === null ? '' : d.startYM,
           endYM: endIdx === null ? '' : d.endYM,
+          priceChanges: changes,
         });
         if (!cost) db.costs.push(target);
       });
@@ -1386,7 +1483,21 @@ function openCostSheet(cost) {
     const on = form.elements.isRange.checked;
     form.querySelector('#max-row').hidden = !on;
     form.querySelector('#amount-label').textContent = on ? '最小' : '金額';
+    form.querySelectorAll('.pc-max-row').forEach((el) => (el.hidden = !on));
+    form.querySelectorAll('.pc-amount-label').forEach((el) => (el.textContent = on ? '最小' : '金額'));
   };
+  const priceList = form.querySelector('#price-changes');
+  form.querySelector('#add-price-change').addEventListener('click', () => {
+    // 次の変更の既定は来月から
+    const n = nowIndex() + 1;
+    priceList.insertAdjacentHTML('beforeend', priceChangeHtml({ fromYM: `${ymYear(n)}-${String(ymMonth(n)).padStart(2, '0')}`, amount: '', amountMax: '' }));
+    updateRange();
+    priceList.lastElementChild.querySelector('.pc-amount').focus();
+  });
+  priceList.addEventListener('click', (e) => {
+    const btn = e.target.closest('.pc-remove');
+    if (btn) btn.closest('.price-change').remove();
+  });
   form.elements.isRange.addEventListener('change', updateRange);
   updateRange();
 
@@ -1394,7 +1505,14 @@ function openCostSheet(cost) {
     const cycle = form.elements.cycle.value;
     form.querySelector('#years-row').hidden = cycle !== 'multiyear';
     form.querySelector('#nextyear-row').hidden = cycle !== 'multiyear';
-    form.querySelector('#month-row').hidden = cycle === 'monthly';
+    form.querySelector('#month-row').hidden = cycle === 'monthly' || cycle === 'irregular';
+    form.querySelector('#day-row').hidden = cycle === 'irregular';
+    const reserve = form.elements.irregularMode.value === 'reserve';
+    form.querySelector('#irregular-row').hidden = cycle !== 'irregular';
+    form.querySelector('#reserve-row').hidden = !reserve;
+    form.querySelector('#irregular-hint').textContent = reserve
+      ? '積立額を毎月の支出として合計とグラフに入れます。上の金額は1回あたりの目安です。'
+      : '月あたり・年間の合計とグラフには入れません。';
     const list = paymentMonths(cycle, Number(form.elements.paymentMonth.value));
     const hint = form.querySelector('#month-hint');
     const multi = ['bimonthly', 'quarterly', 'semiannual'].includes(cycle);
@@ -1403,6 +1521,7 @@ function openCostSheet(cost) {
   };
   form.elements.cycle.addEventListener('change', updateCycle);
   form.elements.paymentMonth.addEventListener('change', updateCycle);
+  form.elements.irregularMode.addEventListener('change', updateCycle);
   updateCycle();
   form.elements.method.addEventListener('change', update);
   form.elements.cardId.addEventListener('change', update);
