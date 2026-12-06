@@ -782,21 +782,21 @@ function encSection(p) {
   const st = encState(p.id);
   let html = sectionTitle('暗号化');
   if (st === 'off') {
-    html += `<div class="group"><button type="button" class="row link" data-action="enc-setup" data-id="${p.id}">🔒 Googleドライブのデータを暗号化する</button></div>
+    html += `<div class="group"><button type="button" class="row link" data-action="enc-setup" data-id="${esc(p.id)}">🔒 Googleドライブのデータを暗号化する</button></div>
       <p class="footnote">このユーザー専用の鍵で暗号化してからドライブに保存します。最初にFace IDの登録と復旧コードの控えを行えば、あとは自動です（iOS 18.4以上推奨）。</p>`;
   } else if (st === 'on') {
     const c = encConfig(p.id);
     html += `<div class="group">
         <div class="row"><span class="emoji">🔒</span><div class="main"><div class="name">暗号化オン</div><div class="meta">このiPhoneに鍵があります・Face ID ${c.wraps.passkeys.length}件・復旧コード${c.wraps.recovery ? 'あり' : 'なし'}</div></div></div>
-        <button type="button" class="row link" data-action="enc-give" data-id="${p.id}">ほかのiPhoneに鍵を渡す</button>
-        <button type="button" class="row link" data-action="enc-add-passkey" data-id="${p.id}">このiPhoneのFace IDを登録する</button>
-        <button type="button" class="row link" data-action="enc-new-recovery" data-id="${p.id}">復旧コードを作り直す</button>
+        <button type="button" class="row link" data-action="enc-give" data-id="${esc(p.id)}">ほかのiPhoneに鍵を渡す</button>
+        <button type="button" class="row link" data-action="enc-add-passkey" data-id="${esc(p.id)}">このiPhoneのFace IDを登録する</button>
+        <button type="button" class="row link" data-action="enc-new-recovery" data-id="${esc(p.id)}">復旧コードを作り直す</button>
       </div>
       <p class="footnote">共用ユーザーのもう1台のiPhoneには「ほかのiPhoneに鍵を渡す」で1回だけ鍵を渡します。受け取った側は、自分のFace IDを登録できます。</p>`;
   } else {
     html += `<div class="group">
         <div class="row"><span class="emoji">🔒</span><div class="main"><div class="name">暗号化されています</div><div class="meta">このiPhoneには鍵がありません</div></div></div>
-        <button type="button" class="row link" data-action="enc-restore" data-id="${p.id}">鍵を入れる（戻す・受け取る）</button>
+        <button type="button" class="row link" data-action="enc-restore" data-id="${esc(p.id)}">鍵を入れる（戻す・受け取る）</button>
       </div>`;
   }
   return html;
