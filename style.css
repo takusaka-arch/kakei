@@ -53,7 +53,7 @@ main { padding: 12px 16px calc(env(safe-area-inset-bottom) + 90px); max-width: 7
 
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 5;
-  display: grid; grid-template-columns: repeat(5, 1fr);
+  display: grid; grid-template-columns: repeat(6, 1fr);
   padding: 6px 0 calc(env(safe-area-inset-bottom) + 6px);
   background: var(--bar);
   backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
@@ -393,3 +393,8 @@ details.more[open] > .more-summary { margin-bottom: 4px; }
 .chart-help > .help-summary { display: flex; align-items: center; gap: 6px; padding-top: 6px; padding-bottom: 6px; }
 .chart-help > .help-summary .chev { display: inline-block; }
 .chart-help[open] > .help-summary { padding-bottom: 0; }
+
+/* 残高 */
+.neg { color: var(--danger); }
+.row .meta.neg { color: var(--danger); }
+.pos, .row .meta.pos { color: var(--accent); }
