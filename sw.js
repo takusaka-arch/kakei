@@ -1,6 +1,6 @@
 // オフラインで動くように、アプリ本体をキャッシュする。
 // ファイルを更新したら VERSION を上げる。
-const VERSION = 'v32';
+const VERSION = 'v33';
 const CACHE = `kakei-${VERSION}`;
 const FILES = [
   './',
