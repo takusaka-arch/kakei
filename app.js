@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.5.0';
+const APP_VERSION = '2.6.0';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -571,6 +571,7 @@ function render() {
     body = tab.render();
   }
   document.getElementById('view').innerHTML = syncBanner() + body;
+  if (currentTab === 'chart') updateChartBand();
   document.querySelectorAll('.tabbar button').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === currentTab);
   });
@@ -753,6 +754,26 @@ function monthlyDebits(from, to) {
 }
 
 let selectedMonth = null;
+// グラフの表示期間（null は全期間）。chartView は表示中、chartDraft はプルダウン・ドラッグで選び中の期間
+let chartView = null;
+let chartDraft = null;
+const CHART_BACK = 12; // 全期間は1年前〜1年先
+const CHART_AHEAD = 12;
+const chartFull = () => ({ from: nowIndex() - CHART_BACK, to: nowIndex() + CHART_AHEAD });
+// 全期間の中に収めた表示期間
+function currentChartView() {
+  const full = chartFull();
+  if (!chartView) return full;
+  const from = Math.max(full.from, Math.min(full.to, chartView.from));
+  const to = Math.max(from, Math.min(full.to, chartView.to));
+  return { from, to };
+}
+const isFullView = (v) => {
+  const full = chartFull();
+  return v.from === full.from && v.to === full.to;
+};
+// ドラッグ中に使う、表示中のグラフの寸法
+let chartGeom = null;
 
 // 目盛りがきりのよい数（1・2・2.5・5 × 10^n）になるように、間隔と上限を決める
 function niceScale(v, ticks = 4) {
@@ -768,10 +789,15 @@ const shortYen = (v) => (v >= 10000 ? `${Math.round((v / 10000) * 10) / 10}万` 
 function renderChart() {
   const combined = isCombined();
   const now = nowIndex();
-  const from = now - 12;
-  const to = now + 12;
-  if (selectedMonth === null || selectedMonth < from || selectedMonth > to) selectedMonth = now;
-  const data = monthlyDebits(from, to);
+  const full = chartFull();
+  const view = currentChartView();
+  const { from, to } = view;
+  const narrowed = !isFullView(view);
+  if (selectedMonth === null || selectedMonth < from || selectedMonth > to) selectedMonth = now >= from && now <= to ? now : from;
+  if (!chartDraft) chartDraft = { ...view };
+  // 全期間とまとめて計算し、表示する月だけを取り出す（過去・これから12か月の合計に使う）
+  const allData = monthlyDebits(full.from, full.to);
+  const data = new Map([...allData].filter(([i]) => i >= from && i <= to));
   const monthList = [...data.keys()];
   const { max, step } = niceScale(Math.max(...monthList.map((i) => data.get(i).hi)));
 
@@ -782,8 +808,12 @@ function renderChart() {
   const slot = plotW / monthList.length;
   const barW = Math.max(4, slot - 2); // 棒の間は 2px あける
   const y = (v) => top + plotH - (v / max) * plotH;
+  chartGeom = { W, left, slot, from, count: monthList.length };
+  const everyMonth = monthList.length <= 13;
 
   let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="月別の引き落とし額の棒グラフ">`;
+  // ドラッグやプルダウンで選び中の期間の帯（表示中の期間と同じときは出さない）
+  svg += `<rect class="sel-band" x="0" y="${top}" width="0" height="${plotH}" rx="3" visibility="hidden"/>`;
   for (let v = 0; v <= max + 0.5; v += step) {
     const yy = y(v);
     svg += `<line class="grid" x1="${left}" x2="${W - right}" y1="${yy}" y2="${yy}"/>`;
@@ -835,7 +865,7 @@ function renderChart() {
       const label = m === 1 || (n === 0 && m <= 10) ? `${ymYear(i)}` : '';
       if (label) svg += `<text class="axis" x="${x + barW / 2}" y="${H - 4}" text-anchor="${n === 0 ? 'start' : 'middle'}">${label}</text>`;
     }
-    if (m % 3 === 1 || i === now) {
+    if (everyMonth || m % 3 === 1 || i === now) {
       svg += `<text class="axis${i === now ? ' now-label' : ''}" x="${x + barW / 2}" y="${H - bottom + 18}" text-anchor="middle">${m}</text>`;
     }
     // タップしやすいように、棒より広い透明の当たり判定
@@ -846,13 +876,29 @@ function renderChart() {
 
   const sumOf = (a, b) => {
     let t = { lo: 0, hi: 0 };
-    for (let i = a; i <= b; i++) t = addRange(t, data.get(i));
+    for (let i = a; i <= b; i++) t = addRange(t, allData.get(i));
     return t;
+  };
+  const monthOptions = (selected) => {
+    let o = '';
+    for (let i = full.from; i <= full.to; i++) o += `<option value="${i}"${i === selected ? ' selected' : ''}>${ymLabel(i)}</option>`;
+    return o;
   };
   const sel = data.get(selectedMonth);
   const items = [...sel.items].sort((a, b) => b.hi - a.hi);
 
   let html = `
+    <div class="group period-card">
+      <div class="period-row">
+        <select id="period-from" aria-label="表示期間の開始">${monthOptions(chartDraft.from)}</select>
+        <span class="meta">〜</span>
+        <select id="period-to" aria-label="表示期間の終了">${monthOptions(chartDraft.to)}</select>
+      </div>
+      <div class="period-row">
+        <button type="button" class="small-btn primary" data-action="period-apply">この期間を表示</button>
+        <button type="button" class="small-btn" data-action="period-reset"${narrowed ? '' : ' disabled'}>全期間に戻す</button>
+      </div>
+    </div>
     <div class="group chart-card">
       ${svg}
       <div class="legend">
@@ -867,8 +913,9 @@ function renderChart() {
         <span><i class="sw range"></i>金額の幅</span>
       </div>
     </div>
-    <p class="footnote">カード払いは、締め日と支払いサイクルから計算した「銀行から引き落とされる月」で表示しています。棒をタップすると内訳が出ます。</p>
+    <p class="footnote">カード払いは、締め日と支払いサイクルから計算した「銀行から引き落とされる月」で表示しています。棒をタップすると内訳が出ます。グラフを横になぞると期間を選べます（「この期間を表示」を押すと切り替わります）。</p>
     <div class="group" style="margin-top:12px">
+      ${narrowed ? `<div class="row"><div class="main">表示期間の合計<div class="meta">${ymLabel(from)}〜${ymLabel(to)}</div></div><div class="right amount">${yenRange(sumOf(from, to))}</div></div>` : ''}
       <div class="row"><div class="main">過去12か月の合計</div><div class="right amount">${yenRange(sumOf(now - 12, now - 1))}</div></div>
       <div class="row"><div class="main">これから12か月の合計</div><div class="right amount">${yenRange(sumOf(now, now + 11))}</div></div>
     </div>`;
@@ -893,6 +940,82 @@ function renderChart() {
   html += '</div>';
   return html;
 }
+
+/* ---------- グラフの表示期間（プルダウン・ドラッグ） ---------- */
+
+function applyChartDraft() {
+  const v = currentChartView();
+  let { from, to } = chartDraft || v;
+  if (from > to) [from, to] = [to, from];
+  chartView = isFullView({ from, to }) ? null : { from, to };
+  chartDraft = null;
+  render();
+}
+
+// 選び中の期間を、グラフの帯とプルダウンに反映する（グラフ自体は変えない）
+function updateChartBand() {
+  const band = document.querySelector('.chart .sel-band');
+  const d = chartDraft;
+  if (!d) return;
+  const a = Math.min(d.from, d.to), b = Math.max(d.from, d.to);
+  const fs = document.getElementById('period-from');
+  const ts = document.getElementById('period-to');
+  if (fs) fs.value = String(d.from);
+  if (ts) ts.value = String(d.to);
+  if (!band || !chartGeom) return;
+  const v = currentChartView();
+  const g = chartGeom;
+  const s = Math.max(a, g.from), e = Math.min(b, g.from + g.count - 1);
+  if ((a === v.from && b === v.to) || s > e) { band.setAttribute('visibility', 'hidden'); return; }
+  band.setAttribute('x', g.left + (s - g.from) * g.slot);
+  band.setAttribute('width', (e - s + 1) * g.slot);
+  band.setAttribute('visibility', 'visible');
+}
+
+// 指の位置（画面座標）から、その位置の月（通し番号）を求める
+function chartMonthAt(svg, clientX) {
+  const g = chartGeom;
+  const rect = svg.getBoundingClientRect();
+  const x = ((clientX - rect.left) / rect.width) * g.W;
+  const n = Math.max(0, Math.min(g.count - 1, Math.floor((x - g.left) / g.slot)));
+  return g.from + n;
+}
+
+let chartDrag = null; // { id, x, y, start, active, svg }
+let chartDragEnded = false;
+document.addEventListener('pointerdown', (e) => {
+  const svg = e.target.closest && e.target.closest('svg.chart');
+  if (!svg || !chartGeom || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  chartDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, start: chartMonthAt(svg, e.clientX), active: false, svg };
+});
+document.addEventListener('pointermove', (e) => {
+  const d = chartDrag;
+  if (!d || e.pointerId !== d.id) return;
+  if (!d.active) {
+    const dx = Math.abs(e.clientX - d.x), dy = Math.abs(e.clientY - d.y);
+    if (dx < 8 || dx < dy) return; // 横に動いたときだけ期間選択にする
+    d.active = true;
+    try { d.svg.setPointerCapture(e.pointerId); } catch {}
+  }
+  e.preventDefault();
+  const m = chartMonthAt(d.svg, e.clientX);
+  chartDraft = { from: Math.min(d.start, m), to: Math.max(d.start, m) };
+  updateChartBand();
+});
+const endChartDrag = (e) => {
+  const d = chartDrag;
+  if (!d || e.pointerId !== d.id) return;
+  chartDrag = null;
+  if (d.active) {
+    chartDragEnded = true;
+    setTimeout(() => (chartDragEnded = false), 400);
+  }
+};
+document.addEventListener('pointerup', endChartDrag);
+document.addEventListener('pointercancel', (e) => {
+  // スクロールに切り替わったときなど。選び中の帯はそのまま残す
+  endChartDrag(e);
+});
 
 function renderWallet() {
   let html = sectionTitle('クレジットカード');
@@ -2795,7 +2918,11 @@ document.addEventListener('click', (e) => {
     case 'add-category': openCategorySheet(null); break;
     case 'edit-shortcut': openShortcutSheet(shortcut(id)); break;
     case 'add-shortcut': openShortcutSheet(null); break;
-    case 'select-month': selectedMonth = Number(el.dataset.idx); render(); break;
+    case 'select-month':
+      if (chartDragEnded) break; // なぞって期間を選んだ直後のクリックは無視する
+      selectedMonth = Number(el.dataset.idx); render(); break;
+    case 'period-apply': applyChartDraft(); break;
+    case 'period-reset': chartView = null; chartDraft = null; render(); break;
     case 'move-category': moveCategory(id, Number(el.dataset.dir)); break;
     case 'export': exportData(); break;
     case 'import': document.getElementById('import-file').click(); break;
@@ -2812,6 +2939,13 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('change', (e) => {
+  if (e.target.id === 'period-from' || e.target.id === 'period-to') {
+    const v = currentChartView();
+    if (!chartDraft) chartDraft = { ...v };
+    chartDraft[e.target.id === 'period-from' ? 'from' : 'to'] = Number(e.target.value);
+    updateChartBand();
+    return;
+  }
   if (e.target.id === 'import-file' && e.target.files[0]) {
     importData(e.target.files[0]);
     e.target.value = '';
