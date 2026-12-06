@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.6.0';
+const APP_VERSION = '2.7.0';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -53,8 +53,22 @@ const DEFAULT_CATEGORIES = [
 ];
 
 const EMOJIS = [
-  '🏠', '⚡️', '🔥', '💧', '📱', '🌐', '📺', '🛡️', '🏥', '🎬', '🎵', '📚',
-  '🎓', '💴', '🚗', '🚃', '🍽️', '🛒', '🐾', '🏋️', '🎁', '☁️', '👶', '📦',
+  // 住まい・光熱・通信
+  '🏠', '🏢', '🔑', '⚡️', '🔥', '💧', '📱', '🌐', '📺', '💻', '📡', '🧹',
+  // お金
+  '💴', '💳', '🏦', '📈', '💰', '🪙', '🧾', '🏛️', '🛡️', '🤝', '💼',
+  // 交通
+  '🚗', '⛽️', '🅿️', '🚃', '🚌', '🚲', '✈️',
+  // 食・日用品
+  '🍽️', '🛒', '🍙', '☕️', '🍺', '🧴', '🍼',
+  // 健康・美容
+  '🏥', '💊', '🦷', '💇', '💄', '🏋️',
+  // 家族・学び
+  '👶', '🧸', '🎓', '📚', '✏️', '🐾', '👔',
+  // 楽しみ
+  '🎬', '🎵', '🎮', '📖', '⚽️', '🧳', '🎁', '💐', '🎉', '🎂',
+  // その他
+  '🌱', '📰', '☁️', '🔧', '📮', '📦',
 ];
 
 /* ---------- データ ---------- */
@@ -1773,7 +1787,10 @@ function openCategorySheet(cat) {
     ${sectionTitle('名前')}
     <div class="group">${textField('カテゴリー名', 'name', cat ? cat.name : '', '例：車', 'required autocomplete="off"')}</div>
     ${sectionTitle('アイコン')}
-    <div class="group"><div class="emoji-grid">${EMOJIS.map((e) => `<button type="button" data-emoji="${e}" class="${e === icon ? 'sel' : ''}">${e}</button>`).join('')}</div></div>`;
+    <div class="group"><div class="emoji-grid">${EMOJIS.map((e) => `<button type="button" data-emoji="${e}" class="${e === icon ? 'sel' : ''}">${e}</button>`).join('')}</div></div>
+    ${sectionTitle('その他の絵文字')}
+    <div class="group">${textField('絵文字を1つ入力', 'customIcon', EMOJIS.includes(icon) ? '' : icon, '例：🚀', 'autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done"')}</div>
+    <p class="footnote">候補にない絵文字は、ここをタップしてキーボードの🌐（または😀）で絵文字に切り替えて入力してください。</p>`;
 
   const form = openSheet({
     title: cat ? 'カテゴリーを編集' : 'カテゴリーを追加',
@@ -1791,6 +1808,8 @@ function openCategorySheet(cat) {
     onSubmit: (d) => {
       const name = d.name.trim();
       if (!name) { alert('カテゴリー名を入力してください'); return false; }
+      const custom = firstGrapheme((d.customIcon || '').trim());
+      if (custom) icon = custom;
       return save(() => {
         if (cat) {
           Object.assign(cat, { name, icon });
@@ -1806,7 +1825,21 @@ function openCategorySheet(cat) {
     if (!b) return;
     icon = b.dataset.emoji;
     form.querySelectorAll('[data-emoji]').forEach((x) => x.classList.toggle('sel', x === b));
+    form.elements.customIcon.value = '';
   });
+  form.elements.customIcon.addEventListener('input', (e) => {
+    if (e.target.value.trim()) form.querySelectorAll('[data-emoji]').forEach((x) => x.classList.remove('sel'));
+  });
+}
+
+// 入力された文字列から最初の1文字（絵文字は結合文字ごと）だけを取り出す
+function firstGrapheme(str) {
+  if (!str) return '';
+  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+    const first = new Intl.Segmenter('ja', { granularity: 'grapheme' }).segment(str)[Symbol.iterator]().next().value;
+    return first ? first.segment : '';
+  }
+  return Array.from(str)[0] || '';
 }
 
 function moveCategory(id, dir) {
