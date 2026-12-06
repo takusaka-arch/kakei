@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.10.0';
+const APP_VERSION = '2.10.1';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -1356,7 +1356,10 @@ function renderChart() {
         <span><i class="sw range"></i>金額の幅</span>
       </div>
     </div>`}
+    <details class="chart-help" id="chart-help"${chartHelpOpen() ? ' open' : ''}>
+    <summary class="footnote help-summary"><span class="chev">›</span> ℹ️ グラフの見方</summary>
     <p class="footnote">カード払いは、締め日と支払いサイクルから計算した「銀行から引き落とされる月」で表示しています。過去の月も今の登録内容から計算した推計です（停止・削除した支出は過去の月にも入りません）。開始年月が無い数年ごとの支払いは、「次回」から逆算した前回分も入ります。棒をタップすると内訳が出ます。グラフを横になぞると期間を選べます（「この期間を表示」を押すと切り替わります）。${single ? '期間を1か月にすると、カテゴリー別の割合を円グラフで表示します（金額に幅がある支出は、下限と上限の真ん中の額で割合を出しています）。' : '内訳の円グラフの割合は、金額に幅がある支出は下限と上限の真ん中の額で出しています。'}</p>
+    </details>
     <div class="group" style="margin-top:12px">
       ${narrowed ? `<div class="row"><div class="main">表示期間の合計<div class="meta">${ymLabel(from)}〜${ymLabel(to)}</div></div><div class="right amount">${yenRange(sumOf(from, to))}</div></div>` : ''}
       <div class="row"><div class="main">過去12か月の合計</div><div class="right amount">${yenRange(sumOf(now - 12, now - 1))}</div></div>
@@ -1385,6 +1388,19 @@ function renderChart() {
   html += '</div>';
   return html;
 }
+
+/* ---------- グラフの説明（折りたたみ） ---------- */
+
+// 開いているか閉じているかを、この端末に覚えておく（最初は閉じておく）
+const CHART_HELP_KEY = 'kakei-chart-help-open';
+function chartHelpOpen() {
+  try { return localStorage.getItem(CHART_HELP_KEY) === '1'; } catch { return false; }
+}
+// toggle イベントは親へ伝わらないので、capture で受け取る
+document.addEventListener('toggle', (e) => {
+  if (e.target.id !== 'chart-help') return;
+  try { localStorage.setItem(CHART_HELP_KEY, e.target.open ? '1' : '0'); } catch {}
+}, true);
 
 /* ---------- グラフの表示期間（プルダウン・ドラッグ） ---------- */
 
