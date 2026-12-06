@@ -367,3 +367,24 @@ details.more[open] > .more-summary { margin-bottom: 4px; }
 /* キーボード操作のときの目印・見出しへの移動時は枠を出さない */
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #sheet-title:focus { outline: none; }
+
+/* 1か月のカテゴリー別円グラフ */
+.pie-wrap { display: flex; align-items: center; gap: 12px; padding: 2px 4px; }
+.pie-wrap .pie { flex: 0 0 120px; width: 120px; height: 120px; display: block; }
+.pie-wrap.big { flex-direction: column; align-items: stretch; }
+.pie-wrap.big .pie { flex: none; width: 220px; height: 220px; max-width: 70%; margin: 0 auto 6px; }
+.pie .slice { stroke: var(--card); stroke-width: 1.5; }
+.pie .pie-label { fill: var(--sub); font-size: 13px; }
+.pie .pie-total { fill: var(--text); font-size: 16px; font-weight: 700; }
+.pie-legend { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.pie-wrap.big .pie-legend { font-size: 15px; gap: 6px; padding: 0 6px; }
+.pie-item { display: flex; align-items: center; gap: 6px; }
+.pie-item .sw { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.pie-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pie-pct { flex: 0 0 auto; color: var(--sub); font-variant-numeric: tabular-nums; }
+.pie-amt { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.pie-wrap:not(.big) .pie-legend { font-size: 12px; }
+.pie-wrap:not(.big) .pie-pct { min-width: 2.6em; text-align: right; }
+.pie-wrap:not(.big) .pie-item { flex-wrap: wrap; row-gap: 0; }
+.pie-wrap:not(.big) .pie-name { min-width: 5em; }
+.pie-wrap:not(.big) .pie-amt { margin-left: auto; }

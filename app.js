@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.9.0';
+const APP_VERSION = '2.10.0';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -1139,6 +1139,82 @@ function niceScale(v, ticks = 4) {
 
 const shortYen = (v) => (v >= 10000 ? `${Math.round((v / 10000) * 10) / 10}万` : `${Math.round(v).toLocaleString('ja-JP')}`);
 
+/* ---------- 1か月のカテゴリー別円グラフ ---------- */
+
+// 円グラフの色（多い順に使う。「その他」は灰色）
+const PIE_COLORS = ['#2f7ed8', '#e8743b', '#19a979', '#d64e8a', '#9b6bd1', '#c9a400', '#13a4b4', '#8c6d4f'];
+const PIE_OTHER = '#9a9aa0';
+
+// 1か月の内訳を、カテゴリーごとにまとめる（支出一覧と同じまとめ方）
+function categoryShares(items) {
+  const combined = isCombined();
+  const map = new Map();
+  for (const it of items) {
+    let key, label;
+    const cat = it.cost.feeOfCard ? null : category(it.cost.categoryId);
+    if (it.cost.feeOfCard) [key, label] = ['fee', '💳 カード年会費'];
+    else if (!cat) [key, label] = ['none', '❔ 未分類'];
+    else [key, label] = [combined ? 'n:' + trimmed(cat.name) : cat.id, `${cat.icon || ''} ${cat.name}`.trim()];
+    if (!map.has(key)) map.set(key, { label, lo: 0, hi: 0 });
+    const g = map.get(key);
+    g.lo += it.lo;
+    g.hi += it.hi;
+  }
+  // 金額に幅があるときは、下限と上限の真ん中で割合を出す
+  let list = [...map.values()].map((g) => ({ ...g, value: (g.lo + g.hi) / 2 })).filter((g) => g.value > 0);
+  list.sort((a, b) => b.value - a.value);
+  list.forEach((g, k) => (g.color = PIE_COLORS[k % PIE_COLORS.length]));
+  if (list.length > PIE_COLORS.length) {
+    const rest = list.slice(PIE_COLORS.length);
+    list = list.slice(0, PIE_COLORS.length);
+    list.push({
+      label: `その他（${rest.length}件）`,
+      lo: rest.reduce((s, g) => s + g.lo, 0),
+      hi: rest.reduce((s, g) => s + g.hi, 0),
+      value: rest.reduce((s, g) => s + g.value, 0),
+      color: PIE_OTHER,
+    });
+  }
+  return list;
+}
+
+// ドーナツ型の円グラフと凡例。big: 期間を1か月にしたとき（棒グラフの代わり）
+function pieHtml(items, total, big) {
+  const shares = categoryShares(items);
+  if (!shares.length) return '';
+  const sum = shares.reduce((s, g) => s + g.value, 0);
+  const S = 200, c = S / 2, R = 92, r = 58;
+  const pt = (rad, a) => `${(c + rad * Math.sin(a)).toFixed(2)},${(c - rad * Math.cos(a)).toFixed(2)}`;
+  let svg = `<svg class="pie${big ? ' big' : ''}" viewBox="0 0 ${S} ${S}" role="img" aria-label="カテゴリー別の割合の円グラフ">`;
+  if (shares.length === 1) {
+    svg += `<circle cx="${c}" cy="${c}" r="${(R + r) / 2}" fill="none" stroke="${shares[0].color}" stroke-width="${R - r}"/>`;
+  } else {
+    let a0 = 0;
+    for (const g of shares) {
+      const a1 = a0 + (g.value / sum) * Math.PI * 2;
+      const large = a1 - a0 > Math.PI ? 1 : 0;
+      svg += `<path class="slice" style="fill:${g.color}" d="M${pt(R, a0)} A${R},${R} 0 ${large} 1 ${pt(R, a1)} L${pt(r, a1)} A${r},${r} 0 ${large} 0 ${pt(r, a0)} Z"><title>${esc(g.label)} ${Math.round((g.value / sum) * 100)}%</title></path>`;
+      a0 = a1;
+    }
+  }
+  const lines = yenRange(total).split('〜');
+  svg += `<text class="pie-label" x="${c}" y="${c - (lines.length > 1 ? 14 : 4)}" text-anchor="middle">合計</text>`;
+  lines.forEach((t, k) => {
+    svg += `<text class="pie-total" x="${c}" y="${c + 14 + k * 18}" text-anchor="middle">${esc(k ? '〜' + t : t)}</text>`;
+  });
+  svg += '</svg>';
+  const pct = (v) => {
+    const p = (v / sum) * 100;
+    return p > 0 && p < 1 ? '1%未満' : `${Math.round(p)}%`;
+  };
+  const legend = shares
+    .map(
+      (g) => `<div class="pie-item"><i class="sw" style="background:${g.color}"></i><span class="pie-name">${esc(g.label)}</span><span class="pie-pct">${pct(g.value)}</span><span class="pie-amt">${yenRange(g)}</span></div>`
+    )
+    .join('');
+  return `<div class="pie-wrap${big ? ' big' : ''}">${svg}<div class="pie-legend">${legend}</div></div>`;
+}
+
 function renderChart() {
   const combined = isCombined();
   const now = nowIndex();
@@ -1146,6 +1222,7 @@ function renderChart() {
   const view = currentChartView();
   const { from, to } = view;
   const narrowed = !isFullView(view);
+  const single = from === to; // 期間を1か月にしたときは、棒グラフの代わりに円グラフ
   if (selectedMonth === null || selectedMonth < from || selectedMonth > to) selectedMonth = now >= from && now <= to ? now : from;
   if (!chartDraft) chartDraft = { ...view };
   // 全期間とまとめて計算し、表示する月だけを取り出す（過去・これから12か月の合計に使う）
@@ -1161,7 +1238,7 @@ function renderChart() {
   const slot = plotW / monthList.length;
   const barW = Math.max(4, slot - 2); // 棒の間は 2px あける
   const y = (v) => top + plotH - (v / max) * plotH;
-  chartGeom = { W, left, slot, from, count: monthList.length };
+  chartGeom = single ? null : { W, left, slot, from, count: monthList.length };
   const everyMonth = monthList.length <= 13;
 
   let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="月別の引き落とし額の棒グラフ">`;
@@ -1264,7 +1341,7 @@ function renderChart() {
         <button type="button" class="small-btn" data-action="period-reset"${narrowed ? '' : ' disabled'}>全期間に戻す</button>
       </div>
     </div>
-    <div class="group chart-card">
+    ${single ? `<div class="group chart-card">${pieHtml(sel.items, sel, true) || '<div class="row muted">この月の引き落としはありません</div>'}</div>` : `<div class="group chart-card">
       ${svg}
       <div class="legend">
         ${
@@ -1278,8 +1355,8 @@ function renderChart() {
         ${combined ? '' : '<span><i class="sw est"></i>月割り・積立など（推計）</span>'}
         <span><i class="sw range"></i>金額の幅</span>
       </div>
-    </div>
-    <p class="footnote">カード払いは、締め日と支払いサイクルから計算した「銀行から引き落とされる月」で表示しています。過去の月も今の登録内容から計算した推計です（停止・削除した支出は過去の月にも入りません）。開始年月が無い数年ごとの支払いは、「次回」から逆算した前回分も入ります。棒をタップすると内訳が出ます。グラフを横になぞると期間を選べます（「この期間を表示」を押すと切り替わります）。</p>
+    </div>`}
+    <p class="footnote">カード払いは、締め日と支払いサイクルから計算した「銀行から引き落とされる月」で表示しています。過去の月も今の登録内容から計算した推計です（停止・削除した支出は過去の月にも入りません）。開始年月が無い数年ごとの支払いは、「次回」から逆算した前回分も入ります。棒をタップすると内訳が出ます。グラフを横になぞると期間を選べます（「この期間を表示」を押すと切り替わります）。${single ? '期間を1か月にすると、カテゴリー別の割合を円グラフで表示します（金額に幅がある支出は、下限と上限の真ん中の額で割合を出しています）。' : '内訳の円グラフの割合は、金額に幅がある支出は下限と上限の真ん中の額で出しています。'}</p>
     <div class="group" style="margin-top:12px">
       ${narrowed ? `<div class="row"><div class="main">表示期間の合計<div class="meta">${ymLabel(from)}〜${ymLabel(to)}</div></div><div class="right amount">${yenRange(sumOf(from, to))}</div></div>` : ''}
       <div class="row"><div class="main">過去12か月の合計</div><div class="right amount">${yenRange(sumOf(now - 12, now - 1))}</div></div>
@@ -1287,7 +1364,8 @@ function renderChart() {
     </div>`;
 
   html += sectionTitle(`${ymLabel(selectedMonth)}の引き落とし${selectedMonth < now ? '（推計）' : ''}`, yenRange(sel));
-  html += '<div class="group">';
+  if (!single && items.length) html += `<div class="group chart-card">${pieHtml(sel.items, sel, false)}</div>`;
+  html += `<div class="group"${!single && items.length ? ' style="margin-top:8px"' : ''}>`;
   if (!items.length) html += '<div class="row muted">この月の引き落としはありません</div>';
   for (const it of items) {
     const notes = [esc(paymentSummary(it.cost))];
