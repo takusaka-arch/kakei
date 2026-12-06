@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.8.1';
+const APP_VERSION = '2.9.0';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -310,7 +310,11 @@ function normalize(d) {
     updatedAt: Number(d.updatedAt) || 0, // 最後に変更した時刻（Googleドライブとの比べ合わせに使う）
     categories: rows(d.categories).map(withId).map((x) => ({ ...x, icon: cleanIcon(x.icon) })),
     accounts: rows(d.accounts).map(withId).map((x) => refs(x, ['appShortcutId'])),
-    cards: rows(d.cards).map(withId).map((x) => refs(x, ['accountId', 'appShortcutId'])),
+    cards: rows(d.cards).map(withId).map((x) => {
+      refs(x, ['accountId', 'appShortcutId']);
+      if ('expiryYM' in x) x.expiryYM = ym(x.expiryYM);
+      return x;
+    }),
     costs: rows(d.costs).map(withId).map((x) => {
       refs(x, ['categoryId', 'accountId', 'cardId']);
       if ('startYM' in x) x.startYM = ym(x.startYM);
@@ -375,6 +379,16 @@ function validYM(str) {
 const parseYM = (str) => (validYM(str) ? ymIndex(Number(str.slice(0, 4)), Number(str.slice(5))) : null);
 const ymYear = (idx) => Math.floor(idx / 12);
 const ymMonth = (idx) => (idx % 12) + 1;
+// カードの有効期限：その月の末日まで有効。残り3か月以内（今月・来月・再来月）なら注意を出す
+function cardExpiry(c) {
+  const idx = parseYM(c.expiryYM);
+  if (idx === null) return null;
+  const left = idx - nowIndex();
+  const label = `${ymYear(idx)}/${String(ymMonth(idx)).padStart(2, '0')}`;
+  if (left < 0) return { level: 'expired', label, text: '期限切れ' };
+  if (left <= 2) return { level: 'soon', label, text: ['今月末で期限切れ', '来月末で期限切れ', '再来月末で期限切れ'][left] };
+  return { level: 'ok', label, text: '' };
+}
 const ymLabel = (idx) => `${ymYear(idx)}年${ymMonth(idx)}月`;
 const nowIndex = () => {
   const d = new Date();
@@ -603,6 +617,7 @@ function cardFaceHtml(c, size = 'thumb') {
       <div class="cf-name">${esc(c.name || 'カード名')}</div>
       <span class="cf-chip"></span>
       <div class="cf-num">•••• •••• •••• ${esc(c.last4 || '••••')}</div>
+      ${validYM(c.expiryYM) ? `<div class="cf-exp">${esc(c.expiryYM.slice(5).padStart(2, '0'))}/${esc(c.expiryYM.slice(2, 4))}</div>` : ''}
       <div class="cf-brand">${esc(c.brand || '')}</div>
     </div>`;
 }
@@ -1370,14 +1385,30 @@ document.addEventListener('pointercancel', (e) => {
 });
 
 function renderWallet() {
-  let html = sectionTitle('クレジットカード');
+  let html = '';
   const cards = sortedCards();
+  const alerts = cards.map((c) => [c, cardExpiry(c)]).filter(([, e]) => e && e.level !== 'ok');
+  if (alerts.length) {
+    const expired = alerts.filter(([, e]) => e.level === 'expired').length;
+    const soon = alerts.length - expired;
+    const head = [expired ? `期限切れのカードが${expired}枚` : '', soon ? `期限が近いカードが${soon}枚` : ''].filter(Boolean).join('、');
+    html += `<div class="group expiry-alert">
+      <div class="row expiry-head${expired ? ' expired' : ''}">⚠️ ${head}あります</div>
+      ${alerts.map(([c, e]) => `<button class="row" data-action="edit-card" data-id="${esc(c.id)}">
+        ${cardFaceHtml(c, 'mini')}
+        <div class="main"><div class="name">${markOf(c)}${esc(c.name)}</div><div class="meta ${e.level === 'expired' ? 'danger' : 'warn'}">有効期限 ${esc(e.label)} ・ ${e.text}</div></div>
+      </button>`).join('')}
+    </div>
+    <p class="footnote">新しいカードが届いたら、カードを開いて有効期限を更新してください。</p>`;
+  }
+  html += sectionTitle('クレジットカード');
   html += '<div class="group">';
   if (!cards.length) html += '<div class="row muted">カードが登録されていません</div>';
   for (const c of cards) {
     const a = account(c.accountId);
     const count = db.costs.filter((x) => x.method === 'creditCard' && x.cardId === c.id).length;
     const sub = [c.brand, c.last4 ? `末尾 ${c.last4}` : ''].filter(Boolean).join(' ・ ');
+    const exp = cardExpiry(c);
     html += `
       <div class="row wallet-row">
         <button class="wallet-main" data-action="edit-card" data-id="${esc(c.id)}">
@@ -1385,7 +1416,7 @@ function renderWallet() {
           <div class="main">
             <div class="name">${markOf(c)}${esc(c.name)}${sub ? ` <span class="meta">${esc(sub)}</span>` : ''}</div>
             <div class="meta${a ? '' : ' warn'}">↳ ${a ? esc(accountName(a)) : '引き落とし口座 未設定'}${Number(c.paymentDay) ? ` ・ ${dayLabel(c.paymentDay)}` : ''}</div>
-            <div class="meta">支出 ${count}件</div>
+            <div class="meta">支出 ${count}件${exp ? ` ・ <span class="${exp.level === 'expired' ? 'danger' : exp.level === 'soon' ? 'warn' : ''}">有効期限 ${esc(exp.label)}${exp.text ? `（${exp.text}）` : ''}</span>` : ''}</div>
           </div>
         </button>
         ${loginLink(c, 'card')}
@@ -1974,7 +2005,7 @@ function openCostSheet(cost) {
 
 /* クレジットカード */
 function openCardSheet(c, { fromFee = false } = {}) {
-  const x = c || { name: '', brand: '', last4: '', closingDay: 0, paymentDay: 0, annualFee: '', feeMonth: 0, accountId: '', note: '', faceColor: 'teal', faceImage: '', loginUrl: '', appUrl: '', appShortcutId: '' };
+  const x = c || { name: '', brand: '', last4: '', closingDay: 0, paymentDay: 0, annualFee: '', feeMonth: 0, expiryYM: '', accountId: '', note: '', faceColor: 'teal', faceImage: '', loginUrl: '', appUrl: '', appShortcutId: '' };
   let faceImage = x.faceImage || '';
   const accOpts = [['', '未選択'], ...sortedAccounts().map((a) => [a.id, accountName(a)])];
   const paid = c ? sortedCosts().filter((y) => y.method === 'creditCard' && y.cardId === c.id) : [];
@@ -1984,7 +2015,9 @@ function openCardSheet(c, { fromFee = false } = {}) {
       ${textField('カード名', 'name', x.name, '例：楽天カード', 'required autocomplete="off"')}
       ${textField('ブランド', 'brand', x.brand, '例：VISA', 'autocomplete="off"')}
       ${textField('番号の末尾4桁（任意）', 'last4', x.last4, '1234', 'inputmode="numeric" maxlength="4" pattern="[0-9]*" autocomplete="off"')}
+      <div class="field"><label for="f-expiryYM">有効期限（任意）</label><input id="f-expiryYM" name="expiryYM" type="month" value="${esc(validYM(x.expiryYM) ? x.expiryYM : '')}" placeholder="2028-03" autocomplete="off"></div>
     </div>
+    <p class="footnote">有効期限は券面の「月/年」です（例：03/28 → 2028年3月）。カード番号の全桁やセキュリティコードは保存しません。</p>
     ${sectionTitle('券面デザイン')}
     <div class="group">
       <div id="face-preview" class="face-preview"></div>
@@ -2036,12 +2069,15 @@ function openCardSheet(c, { fromFee = false } = {}) {
       if (loginUrl === null) return false;
       const app = readAppChoice(d);
       if (app === null) return false;
+      const expiryYM = (d.expiryYM || '').trim();
+      if (expiryYM && !validYM(expiryYM)) return fieldError('有効期限は「2028-03」のように年と月で入力してください', 'expiryYM');
       return save(() => {
         const target = c || { id: uid(), createdAt: Date.now() };
         Object.assign(target, {
           name,
           brand: d.brand.trim(),
           last4: d.last4.replace(/\D/g, '').slice(0, 4),
+          expiryYM,
           accountId: d.accountId,
           closingDay: Number(d.closingDay) || 0,
           annualFee: Math.max(0, Math.round(Number(d.annualFee) || 0)),
@@ -2065,7 +2101,7 @@ function openCardSheet(c, { fromFee = false } = {}) {
   const clearBtn = form.querySelector('[data-face="clear"]');
   const fileInput = form.querySelector('#face-file');
   const refresh = () => {
-    preview.innerHTML = cardFaceHtml({ name: el.name.value.trim(), brand: el.brand.value.trim(), last4: el.last4.value.replace(/\D/g, '').slice(0, 4), faceColor: el.faceColor.value, faceImage }, 'big');
+    preview.innerHTML = cardFaceHtml({ name: el.name.value.trim(), brand: el.brand.value.trim(), last4: el.last4.value.replace(/\D/g, '').slice(0, 4), expiryYM: el.expiryYM.value, faceColor: el.faceColor.value, faceImage }, 'big');
     clearBtn.hidden = !faceImage;
   };
   const useBlob = async (blob) => {
@@ -2076,8 +2112,9 @@ function openCardSheet(c, { fromFee = false } = {}) {
       alert(e.message);
     }
   };
-  ['name', 'brand', 'last4', 'faceColor'].forEach((n) => el[n].addEventListener('input', refresh));
+  ['name', 'brand', 'last4', 'faceColor', 'expiryYM'].forEach((n) => el[n].addEventListener('input', refresh));
   el.faceColor.addEventListener('change', refresh);
+  el.expiryYM.addEventListener('change', refresh);
   fileInput.addEventListener('change', () => {
     if (fileInput.files[0]) useBlob(fileInput.files[0]);
     fileInput.value = '';
