@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.12.0';
+const APP_VERSION = '2.13.0';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -1194,6 +1194,145 @@ function balanceHtml(r) {
   return `<span class="${neg ? 'neg' : ''}">${yenRange(r)}</span>`;
 }
 
+/* ---------- 残高予想のグラフ（口座ごと・月別の最小〜最大） ---------- */
+
+let balChartAcc = null; // 'all'（合計）か口座の id。null は自動で選ぶ
+let balChartMonths = 3; // 表示する月数（今月から）
+let balChartSel = null; // タップした月
+const BAL_CHART_PERIODS = [[1, '1か月'], [3, '3か月'], [6, '6か月'], [12, '1年']];
+
+// 1つ以上の口座の普通預金の見込みをまとめる。at(d) は日付 d の終わりの残高（口座の合計）
+function balanceSeries(projections) {
+  const events = [];
+  for (const { a, p } of projections) for (const ev of p.events) events.push({ ...ev, acc: a });
+  events.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : x.kind === y.kind ? 0 : x.kind === 'in' ? -1 : 1));
+  const at = (d) => projections.reduce((t, { p }) => addRange(t, p.at(d)), { lo: 0, hi: 0 });
+  return { events, at };
+}
+
+// 月ごとの残高の最小・最大（今月は今日から）。日の終わりの残高で比べる
+function balanceMonths(series, from, to, today) {
+  const out = new Map();
+  for (let i = from; i <= to; i++) {
+    const y = ymYear(i), m = ymMonth(i);
+    const first = ymdStr(y, m, 1), last = ymdStr(y, m, daysInMonth(y, m));
+    const start = today > first ? today : first;
+    const evs = series.events.filter((ev) => ev.date >= start && ev.date <= last);
+    const dates = [start, ...new Set(evs.map((ev) => ev.date))];
+    let min = null, max = null;
+    for (const d of dates) {
+      const r = series.at(d);
+      if (!min || r.lo < min.lo) min = { ...r, date: d };
+      if (!max || r.hi > max.hi) max = { ...r, date: d };
+    }
+    out.set(i, { min, max, end: series.at(last), events: evs.filter((ev) => ev.date > start || start === first) });
+  }
+  return out;
+}
+
+const signedShortYen = (v) => (v < 0 ? `−${shortYen(-v)}` : shortYen(v));
+
+function balanceChartHtml(accounts) {
+  const today = todayStr();
+  const now = nowIndex();
+  const to = now + 11;
+  const horizon = ymdStr(ymYear(to), ymMonth(to), daysInMonth(ymYear(to), ymMonth(to)));
+  const withRec = accounts.map((a) => ({ a, p: balanceProjection(a.id, horizon) })).filter((x) => x.p);
+  if (!withRec.length) return '';
+  if (balChartAcc !== 'all' && !withRec.some((x) => x.a.id === balChartAcc)) balChartAcc = withRec.length >= 2 ? 'all' : withRec[0].a.id;
+  if (balChartAcc === 'all' && withRec.length < 2) balChartAcc = withRec[0].a.id;
+  const target = balChartAcc === 'all' ? withRec : withRec.filter((x) => x.a.id === balChartAcc);
+  const series = balanceSeries(target);
+  const last = now + balChartMonths - 1;
+  const months = balanceMonths(series, now, last, today);
+  const list = [...months.keys()];
+  if (balChartSel === null || balChartSel < now || balChartSel > last) balChartSel = now;
+
+  // 目盛り（マイナスもあり得る）
+  const lowV = Math.min(0, ...list.map((i) => months.get(i).min.lo));
+  const highV = Math.max(0, ...list.map((i) => months.get(i).max.hi));
+  const { step } = niceScale(highV - lowV || 1);
+  const yMin = Math.floor(lowV / step) * step;
+  const yMax = Math.max(Math.ceil(highV / step) * step, yMin + step);
+
+  const W = 360, H = 210, left = 38, right = 4, top = 10, bottom = 34;
+  const plotW = W - left - right, plotH = H - top - bottom;
+  const slot = plotW / list.length;
+  const barW = Math.min(48, Math.max(6, slot * 0.6));
+  const y = (v) => top + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
+
+  let svg = `<svg class="chart bal-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="月ごとの残高の最小と最大の棒グラフ">`;
+  for (let v = yMin; v <= yMax + 0.5; v += step) {
+    const yy = y(v);
+    svg += `<line class="grid" x1="${left}" x2="${W - right}" y1="${yy}" y2="${yy}"/>`;
+    svg += `<text class="axis${v < 0 ? ' neg-axis' : ''}" x="${left - 4}" y="${yy + 3}" text-anchor="end">${v === 0 ? '0' : signedShortYen(v)}</text>`;
+  }
+  list.forEach((i, n) => {
+    const d = months.get(i);
+    const x = left + n * slot + (slot - barW) / 2;
+    const cls = i === now ? 'now' : 'future';
+    const lo = d.min.lo, hi = d.max.hi;
+    // 最小と最大がほぼ同じでも見えるように、少なくとも 2px の高さにする
+    let y0 = y(lo), y1 = y(hi);
+    if (y0 - y1 < 2) { const c = (y0 + y1) / 2; y0 = c + 1; y1 = c - 1; }
+    const r = Math.min(3, barW / 2, (y0 - y1) / 2);
+    svg += `<rect class="bar ${cls}" x="${x}" y="${y1}" width="${barW}" height="${y0 - y1}" rx="${r}"/>`;
+    if (lo < 0) {
+      // 0円より下の部分は赤
+      const z = Math.max(y(Math.min(hi, 0)), y1);
+      svg += `<rect class="bar negbar" x="${x}" y="${z}" width="${barW}" height="${Math.max(1, y0 - z)}" rx="${Math.min(r, (y0 - z) / 2)}"/>`;
+    }
+    if (i === balChartSel) svg += `<path class="marker" d="M${x + barW / 2 - 4},${H - bottom + 6} h8 l-4,-5 z"/>`;
+    const m = ymMonth(i);
+    const every = list.length <= 6 || n % 2 === 0 || i === balChartSel || m === 1;
+    const cx = left + n * slot + slot / 2;
+    if (every) svg += `<text class="axis${i === now ? ' now-label' : ''}" x="${cx}" y="${H - bottom + 17}" text-anchor="middle">${m}月</text>`;
+    // 年は左端と1月の下に出す（左端のすぐ右が1月なら左端には出さない）
+    if (m === 1 || (n === 0 && !(list.length > 1 && m === 12))) svg += `<text class="axis" x="${cx}" y="${H - 3}" text-anchor="middle">${ymYear(i)}</text>`;
+    svg += `<rect class="hit" data-action="bal-select-month" data-idx="${i}" x="${left + n * slot}" y="${top}" width="${slot}" height="${plotH + 22}"><title>${ymLabel(i)} 最小 ${yen(lo)} ・ 最大 ${yen(hi)}</title></rect>`;
+  });
+  if (yMin < 0) svg += `<line class="baseline zero" x1="${left}" x2="${W - right}" y1="${y(0)}" y2="${y(0)}"/>`;
+  else svg += `<line class="baseline" x1="${left}" x2="${W - right}" y1="${y(0)}" y2="${y(0)}"/>`;
+  svg += '</svg>';
+
+  const accBtn = (id, label) =>
+    `<button type="button" class="small-btn${balChartAcc === id ? ' primary' : ''}" data-action="bal-chart-acc" data-acc="${esc(id)}" aria-pressed="${balChartAcc === id}">${label}</button>`;
+  const perBtn = ([n, label]) =>
+    `<button type="button" class="small-btn${balChartMonths === n ? ' primary' : ''}" data-action="bal-chart-period" data-n="${n}" aria-pressed="${balChartMonths === n}">${label}</button>`;
+
+  const sel = months.get(balChartSel);
+  const showAcc = balChartAcc === 'all';
+  let html = sectionTitle('残高の見込み（グラフ）', '普通預金');
+  html += `<div class="group period-card">
+    <div class="period-row bal-acc-row">${withRec.length >= 2 ? accBtn('all', '合計') : ''}${withRec.map(({ a }) => accBtn(a.id, `${markOf(a)}${esc(accountName(a))}`)).join('')}</div>
+    <div class="period-row">${BAL_CHART_PERIODS.map(perBtn).join('')}</div>
+  </div>`;
+  html += `<div class="group chart-card">${svg}
+    <div class="legend"><span>棒の下の端がその月のいちばん少ない残高、上の端がいちばん多い残高です</span>${list.some((i) => months.get(i).min.lo < 0) ? '<span><i class="sw negbar"></i>マイナス（足りない）</span>' : ''}</div>
+  </div>`;
+  // タップした月の内訳
+  html += `<div class="group" style="margin-top:8px">
+    <div class="row total"><div class="main">${ymLabel(balChartSel)}の残高${balChartSel === now ? '<div class="meta">今日から月末まで</div>' : ''}</div></div>
+    <div class="row child"><div class="main">いちばん少ない<div class="meta">${dateLabel(sel.min.date)}</div></div><div class="right amount">${balanceHtml(sel.min)}</div></div>
+    <div class="row child"><div class="main">いちばん多い<div class="meta">${dateLabel(sel.max.date)}</div></div><div class="right amount">${balanceHtml(sel.max)}</div></div>
+    <div class="row child"><div class="main">月末</div><div class="right amount">${balanceHtml(sel.end)}</div></div>`;
+  if (!sel.events.length) html += '<div class="row muted">この月の入出金の予定はありません</div>';
+  for (const ev of sel.events) {
+    const notes = [dateLabel(ev.date)];
+    if (showAcc) notes.push(`🏦 ${esc(accountName(ev.acc))}`);
+    if (ev.noDay) notes.push('日付未設定（月末で計算）');
+    if (ev.est) notes.push('推計');
+    if (ev.card && ev.count) notes.push(`${ev.count}件`);
+    const action = ev.income ? `data-action="edit-income" data-id="${esc(ev.income.id)}"` : ev.card ? `data-action="edit-card" data-id="${esc(ev.card.id)}"` : ev.cost.feeOfCard ? `data-action="edit-card" data-id="${esc(ev.cost.feeOfCard)}" data-from="fee"` : `data-action="edit-cost" data-id="${esc(ev.cost.id)}"`;
+    html += `<button class="row child" ${action}>
+      <div class="main"><div class="name">${ev.kind === 'in' ? '⬆︎' : '⬇︎'} ${esc(ev.name)}</div><div class="meta${ev.noDay || ev.est ? ' warn' : ''}">${notes.join(' ・ ')}</div></div>
+      <div class="right"><div class="amount ${ev.kind === 'in' ? 'pos' : ''}">${ev.kind === 'in' ? '＋' : '−'}${yenRange(ev)}</div>${showAcc ? '' : `<div class="meta">残高 ${balanceHtml(ev.after)}</div>`}</div>
+    </button>`;
+  }
+  html += '</div>';
+  return html;
+}
+
 function renderBalance() {
   const accounts = sortedAccounts();
   if (!accounts.length) {
@@ -1202,7 +1341,7 @@ function renderBalance() {
   const today = todayStr();
   const now = nowIndex();
   const horizon = ymdStr(ymYear(now + 1), ymMonth(now + 1), daysInMonth(ymYear(now + 1), ymMonth(now + 1))); // 来月末
-  let html = '';
+  let html = balanceChartHtml(accounts);
   let body = '';
   const totals = { ordinary: { lo: 0, hi: 0 }, time: 0, n: 0 };
 
@@ -1835,7 +1974,7 @@ let chartDrag = null; // { id, x, y, start, active, svg }
 let chartDragEnded = false;
 document.addEventListener('pointerdown', (e) => {
   const svg = e.target.closest && e.target.closest('svg.chart');
-  if (!svg || !chartGeom || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  if (!svg || !chartGeom || svg.classList.contains('bal-chart') || (e.pointerType === 'mouse' && e.button !== 0)) return;
   chartDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, start: chartMonthAt(svg, e.clientX), active: false, svg };
 });
 document.addEventListener('pointermove', (e) => {
@@ -3936,6 +4075,9 @@ document.addEventListener('click', (e) => {
       if (chartDragEnded) break; // なぞって期間を選んだ直後のクリックは無視する
       selectedMonth = Number(el.dataset.idx); render(); break;
     case 'period-apply': applyChartDraft(); break;
+    case 'bal-select-month': balChartSel = Number(el.dataset.idx); render(); break;
+    case 'bal-chart-acc': balChartAcc = el.dataset.acc; render(); break;
+    case 'bal-chart-period': balChartMonths = Number(el.dataset.n) || 3; render(); break;
     case 'summary-mode': summaryMode = el.dataset.mode === 'next' ? 'next' : 'monthly'; render(); break;
     case 'period-reset': chartView = null; chartDraft = null; render(); break;
     case 'move-category': moveCategory(id, Number(el.dataset.dir)); break;

@@ -398,3 +398,9 @@ details.more[open] > .more-summary { margin-bottom: 4px; }
 .neg { color: var(--danger); }
 .row .meta.neg { color: var(--danger); }
 .pos, .row .meta.pos { color: var(--accent); }
+/* 残高予想のグラフ */
+.bal-acc-row { flex-wrap: wrap; }
+.bal-acc-row .small-btn { flex: 0 1 auto; }
+.chart .bar.negbar, .legend .sw.negbar { fill: var(--danger); background: var(--danger); }
+.chart .baseline.zero { stroke: var(--danger); stroke-dasharray: 3 2; }
+.chart .axis.neg-axis { fill: var(--danger); }
