@@ -404,3 +404,13 @@ details.more[open] > .more-summary { margin-bottom: 4px; }
 .chart .bar.negbar, .legend .sw.negbar { fill: var(--danger); background: var(--danger); }
 .chart .baseline.zero { stroke: var(--danger); stroke-dasharray: 3 2; }
 .chart .axis.neg-axis { fill: var(--danger); }
+.chart .rng-bg.now { fill: var(--bar-now); fill-opacity: 0.18; }
+.chart .rng-bg.future { fill: var(--bar-future); fill-opacity: 0.18; }
+.chart .rng-bg.neg { fill: var(--danger); fill-opacity: 0.18; }
+.chart .rng-line.now { fill: var(--bar-now); fill-opacity: 0.7; }
+.chart .rng-line.future { fill: var(--bar-future); fill-opacity: 0.7; }
+.chart .rng-line.neg { fill: var(--danger); fill-opacity: 0.7; }
+.chart .bal-rng.now { fill: url(#bal-rng-now); }
+.chart .bal-rng.future { fill: url(#bal-rng-future); }
+.chart .bal-rng.neg { fill: url(#bal-rng-neg); }
+.legend .sw.bal-rng { background: repeating-linear-gradient(45deg, var(--bar-future) 0 1.5px, rgba(30,158,149,0.18) 1.5px 4px); }

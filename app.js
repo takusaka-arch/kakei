@@ -6,7 +6,7 @@
  * Googleアカウントと連携したユーザーは、そのアカウントのGoogleドライブ（アプリ専用領域）にも自動で保存する。
  * ========================================================= */
 
-const APP_VERSION = '2.13.0';
+const APP_VERSION = '2.13.1';
 const STORAGE_KEY = 'kakei-data-v1'; // 最初のユーザー（自分）のデータ。以前の版のデータをそのまま引き継ぐ
 const PROFILES_KEY = 'kakei-profiles';
 const dataKey = (pid) => (pid === 'self' ? STORAGE_KEY : `${STORAGE_KEY}:${pid}`);
@@ -1262,6 +1262,10 @@ function balanceChartHtml(accounts) {
   const y = (v) => top + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
 
   let svg = `<svg class="chart bal-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="月ごとの残高の最小と最大の棒グラフ">`;
+  // 最小〜最大の幅の斜線
+  svg += '<defs>' + ['now', 'future', 'neg'].map((k) =>
+    `<pattern id="bal-rng-${k}" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="rng-bg ${k}" width="4" height="4"/><rect class="rng-line ${k}" width="1.5" height="4"/></pattern>`
+  ).join('') + '</defs>';
   for (let v = yMin; v <= yMax + 0.5; v += step) {
     const yy = y(v);
     svg += `<line class="grid" x1="${left}" x2="${W - right}" y1="${yy}" y2="${yy}"/>`;
@@ -1272,16 +1276,20 @@ function balanceChartHtml(accounts) {
     const x = left + n * slot + (slot - barW) / 2;
     const cls = i === now ? 'now' : 'future';
     const lo = d.min.lo, hi = d.max.hi;
-    // 最小と最大がほぼ同じでも見えるように、少なくとも 2px の高さにする
-    let y0 = y(lo), y1 = y(hi);
-    if (y0 - y1 < 2) { const c = (y0 + y1) / 2; y0 = c + 1; y1 = c - 1; }
-    const r = Math.min(3, barW / 2, (y0 - y1) / 2);
-    svg += `<rect class="bar ${cls}" x="${x}" y="${y1}" width="${barW}" height="${y0 - y1}" rx="${r}"/>`;
-    if (lo < 0) {
-      // 0円より下の部分は赤
-      const z = Math.max(y(Math.min(hi, 0)), y1);
-      svg += `<rect class="bar negbar" x="${x}" y="${z}" width="${barW}" height="${Math.max(1, y0 - z)}" rx="${Math.min(r, (y0 - z) / 2)}"/>`;
+    // v0〜v1 の四角（高さが 0.5px 未満なら描かない）
+    const box = (v0, v1, c) => {
+      const ya = y(Math.max(v0, v1)), yb = y(Math.min(v0, v1));
+      return yb - ya < 0.5 ? '' : `<rect class="${c}" x="${x}" y="${ya}" width="${barW}" height="${yb - ya}"/>`;
+    };
+    // 0円〜いちばん少ない残高は濃い色（マイナスなら赤）
+    svg += lo >= 0 ? box(0, lo, `bar ${cls}`) : box(0, lo, 'bar negbar');
+    // いちばん少ない〜いちばん多い残高は斜線（0円より下の部分は赤い斜線）
+    if (hi > lo) {
+      if (lo < 0) svg += box(lo, Math.min(hi, 0), 'bal-rng neg');
+      if (hi > 0) svg += box(Math.max(lo, 0), hi, `bal-rng ${cls}`);
     }
+    // 残高が0円ちょうどで動かないときも、月が分かるように細い線を引く
+    if (Math.abs(y(lo) - y(0)) < 0.5 && Math.abs(y(hi) - y(0)) < 0.5) svg += `<rect class="bar ${cls}" x="${x}" y="${y(0) - 1}" width="${barW}" height="2"/>`;
     if (i === balChartSel) svg += `<path class="marker" d="M${x + barW / 2 - 4},${H - bottom + 6} h8 l-4,-5 z"/>`;
     const m = ymMonth(i);
     const every = list.length <= 6 || n % 2 === 0 || i === balChartSel || m === 1;
@@ -1308,7 +1316,7 @@ function balanceChartHtml(accounts) {
     <div class="period-row">${BAL_CHART_PERIODS.map(perBtn).join('')}</div>
   </div>`;
   html += `<div class="group chart-card">${svg}
-    <div class="legend"><span>棒の下の端がその月のいちばん少ない残高、上の端がいちばん多い残高です</span>${list.some((i) => months.get(i).min.lo < 0) ? '<span><i class="sw negbar"></i>マイナス（足りない）</span>' : ''}</div>
+    <div class="legend"><span><i class="sw now"></i>いちばん少ない残高まで</span><span><i class="sw bal-rng"></i>いちばん多い残高までの幅</span>${list.some((i) => months.get(i).min.lo < 0) ? '<span><i class="sw negbar"></i>マイナス（足りない）</span>' : ''}</div>
   </div>`;
   // タップした月の内訳
   html += `<div class="group" style="margin-top:8px">
